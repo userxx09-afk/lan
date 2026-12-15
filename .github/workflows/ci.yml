@@ -21,6 +21,7 @@ jobs:
       - name: Demo data, every alert and every standard report
         env:
           DATABASE_URL: sqlite:///ci.db
+          PYTHONFAULTHANDLER: "1"     # a test that hangs is stopped after 5 minutes with every thread's stack
         run: |
           python -m netinv demo
           python - <<'PY'
@@ -38,35 +39,35 @@ jobs:
                   assert c.get(u).status_code == 200, u
               print(len(al), "alerts and the report library OK")
           PY
-          python tests/test_catalog.py
-          python tests/test_scripts.py
-          python tests/test_pctools.py
-          python tests/test_groups.py
-          python tests/test_user_groups.py
-          python tests/test_agentpush.py
-          python tests/test_instance.py
-          python tests/test_report_drill.py
-          python tests/test_remote.py
-          python tests/test_logon_client.py
-          python tests/test_scan_targets.py
-          python tests/test_run_as.py
-          python tests/test_tls_formats.py
-          python tests/test_jira.py
-          python tests/test_computers_view.py
-          python tests/test_ip_discovery.py
-          python tests/test_audit_logs.py
-          python tests/test_scan_once.py
-          python tests/test_switch_links.py
-          python tests/test_port_status.py
-          python tests/test_wireless.py
-          python tests/test_mac_tables.py
-          python tests/test_performance.py
-          python tests/test_rcontrol.py
-          python tests/test_last_user_name.py
-          python tests/test_dameware_kit.py
-          python tests/test_admins.py
-          python tests/test_device_scan.py
-          python tests/test_printers.py
+          timeout -s ABRT 300 python tests/test_catalog.py
+          timeout -s ABRT 300 python tests/test_scripts.py
+          timeout -s ABRT 300 python tests/test_pctools.py
+          timeout -s ABRT 300 python tests/test_groups.py
+          timeout -s ABRT 300 python tests/test_user_groups.py
+          timeout -s ABRT 300 python tests/test_agentpush.py
+          timeout -s ABRT 300 python tests/test_instance.py
+          timeout -s ABRT 300 python tests/test_report_drill.py
+          timeout -s ABRT 300 python tests/test_remote.py
+          timeout -s ABRT 300 python tests/test_logon_client.py
+          timeout -s ABRT 300 python tests/test_scan_targets.py
+          timeout -s ABRT 300 python tests/test_run_as.py
+          timeout -s ABRT 300 python tests/test_tls_formats.py
+          timeout -s ABRT 300 python tests/test_jira.py
+          timeout -s ABRT 300 python tests/test_computers_view.py
+          timeout -s ABRT 300 python tests/test_ip_discovery.py
+          timeout -s ABRT 300 python tests/test_audit_logs.py
+          timeout -s ABRT 300 python tests/test_scan_once.py
+          timeout -s ABRT 300 python tests/test_switch_links.py
+          timeout -s ABRT 300 python tests/test_port_status.py
+          timeout -s ABRT 300 python tests/test_wireless.py
+          timeout -s ABRT 300 python tests/test_mac_tables.py
+          timeout -s ABRT 300 python tests/test_performance.py
+          timeout -s ABRT 300 python tests/test_rcontrol.py
+          timeout -s ABRT 300 python tests/test_last_user_name.py
+          timeout -s ABRT 300 python tests/test_dameware_kit.py
+          timeout -s ABRT 300 python tests/test_admins.py
+          timeout -s ABRT 300 python tests/test_device_scan.py
+          timeout -s ABRT 300 python tests/test_printers.py
       - name: JavaScript syntax
         run: node --check netinv/static/app.js && node --check netinv/static/rc.js
       - uses: actions/setup-go@v5
