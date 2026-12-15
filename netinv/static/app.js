@@ -46,7 +46,7 @@ function table(el, rows, cols, opts = {}) {
 // A switch port, linked to its drawer (neighbour + every MAC learned there, tied to computers).
 const portLink = (sw, swip, port, label) => (port && swip ? `<a class="link" data-swip="${esc(swip)}" data-swport="${esc(port)}">${esc(label ?? port)}</a>` : esc(label ?? port ?? ""));
 const NB_KIND = { switch: ["switch", "mute"], router: ["router", "mute"], ap: ["access point", "mute"], phone: ["IP phone", "warn"],
-  computer: ["computer", "good"], other: ["other", "mute"], unknown: ["device", "mute"] };
+  computer: ["computer", "good"], other: ["other", "mute"], unknown: ["device", "mute"], printer: ["printer", "mute"] };
 const kindPill = (k) => (k && NB_KIND[k] ? `<span class="pill ${NB_KIND[k][1]}">${NB_KIND[k][0]}</span>` : "");
 const PORT_TYPE = { uplink: ["uplink", "mute", "Leads to another switch, router or access point, or has too many MACs: its MACs are not plugged in here"],
   phone: ["phone", "warn", "An IP phone is the LLDP/CDP neighbour; the PC plugged into the phone is shown under computers"],
@@ -197,8 +197,8 @@ loaders.overview = async () => {
   const c = s.counts;
   const KPI = [["Computers", c.pcs, "pcs"], ["Inventoried", c.inventoried, "inv"], ["Not inventoried yet", c.not_inventoried, "noinv"],
     ["Mapped to a switch port", c.mapped_to_port, "port"], ["Users seen", c.users, "users"], ["Domain controllers", c.domain_controllers, "dcs"],
-    ["Network devices", c.network_devices, "net"]];
-  $("#kpis").innerHTML = KPI.map(([l, v, k]) => `<div class="kpi" data-go="${k}" title="Show them"><div class="v">${v ?? 0}</div><div class="l">${l}</div><div class="go">View list ›</div></div>`).join("");
+    ["Network devices", c.network_devices, "net"], ["Printers", c.printers, "printers", c.printers_attention]];
+  $("#kpis").innerHTML = KPI.map(([l, v, k, att]) => `<div class="kpi" data-go="${k}" title="Show them"><div class="v">${v ?? 0}</div><div class="l">${l}${att ? ` <span class="pill bad" title="Printers with an error, needing service or low on toner">${att} need attention</span>` : ""}</div><div class="go">View list ›</div></div>`).join("");
   $("#kpis").querySelectorAll("[data-go]").forEach((el) => el.onclick = () => ({
     pcs: () => showComputers([]),
     inv: () => showComputers([{ field: "inventory_last_collected", op: "not_empty" }], "Inventoried computers"),
@@ -206,6 +206,7 @@ loaders.overview = async () => {
     port: () => showComputers([{ field: "switch_name", op: "not_empty" }], "Mapped to a switch port"),
     users: () => { $("#ustate").value = ""; showTab("users"); },
     dcs: () => showTab("dcs"), net: () => showTab("network"),
+    printers: () => { prView.only = c.printers_attention ? "attention" : ""; showTab("network"); },
   })[el.dataset.go]());
   alertCache = al;
   renderAlerts();
@@ -2193,7 +2194,7 @@ async function ndScanPoll(key) {
 }
 // Redraw just the scan cells and the Scan all line (no reload of the table).
 function ndScanRender(st, key) {
-  document.querySelectorAll("#ndtable [data-ndcell]").forEach((td) => { td.innerHTML = ndScanCell(td.dataset.ndcell); });
+  document.querySelectorAll("[data-ndcell]").forEach((td) => { td.innerHTML = ndScanCell(td.dataset.ndcell); });
   const keys = new Set(Object.values(ndScan.busy));
   const note = $("#ndscannote");
   if (note) note.innerHTML = keys.size ? `<span class="pill warn">scanning ${Object.keys(ndScan.busy).length} device${Object.keys(ndScan.busy).length === 1 ? "" : "s"}…</span>${st && st.total > 1 ? ` <span class="small muted">${st.done} of ${st.total} done</span>` : ""} <span class="small muted">Also on the Scanning tab, where it can be cancelled.</span>` : "";
@@ -2204,9 +2205,119 @@ function ndScanCell(ip) {
   const res = last ? ` <span class="pill ${last.ok ? "good" : "bad"}" title="${esc(last.message || "")}">${last.ok ? "done" : "failed"}</span>` : "";
   return `<button class="ghost small" data-ndscan="${esc(ip)}" title="Poll this device over SNMP now">Scan now</button>${res}`;
 }
+// ------------------------------------------------------------ printers (Network tab): status, toner, where they plug in
+// Polled over SNMP (printers.py). Status is the worst of: error > service > warning > ready.
+const PR_STATUS = { error: ["error", "bad"], service: ["service needed", "svc"], warning: ["warning", "warn"], ready: ["ready", "good"] };
+const prView = { only: "", rows: [] };
+const prStatus = (v, r) => {
+  const [l, c] = PR_STATUS[v] || [v || "unknown", "mute"];
+  const nr = r.poll_error ? ` <span class="pill mute" title="${esc(r.poll_error)}">no response</span>` : "";
+  return `<span class="pill ${c}" title="${esc(r.status_detail || "")}">${esc(l)}</span>${nr}${r.state && v === "ready" && r.state !== "other" && r.state !== "unknown" ? ` <span class="small muted">${esc(r.state)}</span>` : ""}`;
+};
+const tonerRow = (s) => {
+  const cls = s.flag === "out" || s.flag === "full" ? "out" : s.flag ? "low" : "";
+  const n = s.pct != null ? `${s.pct}%` : s.some_left ? "OK" : "?";
+  const tip = `${s.name}: ${s.pct != null ? `${s.pct}% left` : s.some_left ? "some left (the printer doesn't report a level)" : "level not reported"}${s.flag ? ` (${s.flag})` : ""}`;
+  const label = s.color ? s.color[0].toUpperCase() + s.color.slice(1) : s.name;
+  return `<div class="t ${cls}" title="${esc(tip)}"><span class="small">${esc(label.length > 9 ? label.slice(0, 9) + "…" : label)}</span><span class="bar"><i class="${esc(s.color)}" style="width:${s.pct != null ? s.pct : s.some_left ? 50 : 0}%;${s.pct == null ? "opacity:.35" : ""}"></i></span><span class="n">${n}</span></div>`;
+};
+const tonerCell = (v, r) => {
+  const t = (r.supplies || []).filter((s) => s.toner);
+  if (!t.length) return `<span class="muted small">not reported</span>`;
+  return `<div class="toner">${t.map(tonerRow).join("")}</div>`;
+};
+const prConn = (v, r) => (r.switch_port ? `${portLink(r.switch_name, r.switch_ip, r.switch_port, `${r.switch_name || r.switch_ip} ${r.switch_port}`)}${r.vlan ? `<br><span class="small muted">VLAN ${esc(r.vlan)}</span>` : ""}`
+  : `<span class="small muted" title="Its MAC wasn't found on an access port of a polled switch">not found on a switch</span>`);
+const prNet = (v, r) => `<a class="link" href="http://${esc(r.ip)}/" target="_blank" rel="noopener" title="Open the printer's web page">${esc(r.ip)}</a>`
+  + `${r.mac ? `<br><code class="small">${esc(r.mac)}</code>` : ""}`;
+const PR_CARDS = [
+  ["", "Printers", "good", () => true],
+  ["attention", "Need attention", "bad", (r) => r.status && r.status !== "ready"],
+  ["error", "Error", "bad", (r) => r.status === "error"],
+  ["service", "Service needed", "bad", (r) => r.status === "service"],
+  ["toner_out", "Toner out", "bad", (r) => !!r.toner_out],
+  ["toner_low", "Toner almost out", "warn", (r) => !!r.toner_low],
+  ["noresp", "Not responding", "warn", (r) => !!r.poll_error],
+];
+async function loadPrinters() {
+  let d;
+  try { d = await api("/api/printers"); } catch (e) { $("#prtable").innerHTML = `<p class="muted">${esc(errText(e))}</p>`; return; }
+  prView.rows = d.rows;
+  Object.assign(ndScan.busy, d.busy || {});
+  $("#prnote").textContent = d.rows.length ? `Polled every ${d.every_min} min. Toner almost out at ${d.low_pct}% or less, out at ${d.out_pct}%.` : "";
+  renderPrinters();
+  $("#prscanall").onclick = () => (prView.rows.length ? ndScanStart(prView.rows.map((r) => r.ip)) : toast("No printers yet: add one by IP, or scan an IP range with SNMP ticked.", true));
+  $("#pradd").onsubmit = async (e) => {
+    e.preventDefault();
+    const t = $("#praddip").value.trim();
+    if (!t) return;
+    let r;
+    try { r = await post("/api/printers/add", { targets: t }); } catch (x) { toast(errText(x), true); return; }
+    $("#praddip").value = "";
+    toast(r.output);
+    r.ips.forEach((ip) => { ndScan.busy[ip] = r.key; });
+    ndScanRender();
+    ndScanPoll(r.key);
+  };
+  $("#prtable").onclick = (e) => { const b = e.target.closest("[data-ndscan]"); if (b) { e.stopPropagation(); ndScanStart([b.dataset.ndscan]); } };
+}
+function renderPrinters() {
+  const rows = prView.rows;
+  $("#prcallout").innerHTML = rows.length ? PR_CARDS.map(([k, l, c, f]) => {
+    const n = rows.filter(f).length;
+    return `<div class="kpi ${n && k ? c : k ? "" : "good"} ${prView.only === k ? "on" : ""}" data-pronly="${k}" title="${k ? `Show only: ${l.toLowerCase()}` : "Show every printer"}"><div class="v">${n}</div><div class="l">${l}</div></div>`;
+  }).join("") : "";
+  $("#prcallout").querySelectorAll("[data-pronly]").forEach((el) => el.onclick = () => { prView.only = prView.only === el.dataset.pronly ? "" : el.dataset.pronly; renderPrinters(); });
+  const f = PR_CARDS.find((x) => x[0] === prView.only)?.[3] || (() => true);
+  const shown = rows.filter(f).sort((a, b) => (PR_RANK[b.status] ?? -1) - (PR_RANK[a.status] ?? -1) || String(a.name || a.ip).localeCompare(String(b.name || b.ip)));
+  if (!rows.length) {
+    $("#prtable").innerHTML = `<p class="muted">No printers yet. Printers inside an IP range scanned with SNMP (Settings > Scan targets) show up here on their own after the next scan; add others by IP above.</p>`;
+    return;
+  }
+  shown.forEach((r) => { r.toner = (r.supplies || []).filter((s) => s.toner).map((s) => `${s.color || s.name} ${s.pct ?? ""}`).join(" "); r.connection = `${r.switch_name || ""} ${r.switch_port || ""}`; });
+  table($("#prtable"), shown, ["status", "name", "model", "serial", "toner", "status_detail", "ip", "connection", "location", "page_count", "last_polled", "scan"],
+    { filterEl: $("#prfilter"), rowTitle: "Show this printer's supplies, alerts and connection", rowClick: openPrinter,
+      labels: { status_detail: "why", ip: "IP / MAC", connection: "switch port", page_count: "pages", last_polled: "last polled", scan: "" },
+      cell: { status: prStatus, toner: tonerCell, ip: prNet, connection: prConn,
+        name: (v, r) => { const h = r.hostname || r.dhcp_name; return `<a class="link">${esc(v || h || r.ip)}</a>${h && v && h.toLowerCase() !== v.toLowerCase() ? `<br><span class="small muted" title="Hostname">${esc(h)}</span>` : ""}`; },
+        status_detail: (v) => `<div class="prwhy">${esc(v || "")}</div>`,
+        page_count: (v) => (v != null ? Number(v).toLocaleString() : ""),
+        scan: (v, r) => `<span data-ndcell="${esc(r.ip)}" class="nowrap">${ndScanCell(r.ip)}</span>` } });
+}
+const PR_RANK = { ready: 0, warning: 1, service: 2, error: 3 };
+function openPrinter(r) {
+  const sev = { 1: "other", 3: "critical", 4: "warning", 5: "warning" };
+  drawer(`<h2>${esc(r.name || r.hostname || r.ip)} ${prStatus(r.status, r)}</h2>
+    <div class="summary"><div class="panel">
+      ${kvRow("Why", esc(r.status_detail))}${kvRow("Front panel", r.display ? `<code>${esc(r.display)}</code>` : "")}
+      ${kvRow("Model", esc(r.model))}${kvRow("Make", esc(r.vendor))}${kvRow("Serial number", r.serial ? `<code>${esc(r.serial)}</code>` : "")}
+      ${kvRow("Pages printed", r.page_count != null ? Number(r.page_count).toLocaleString() : "")}${kvRow("Location", esc(r.location))}
+      ${kvRow("Status since", esc(fmtDate(r.status_since)))}${kvRow("Last polled", esc(fmtDate(r.last_polled)))}
+      ${kvRow("Last poll failed", r.poll_error ? `<span class="small">${esc(r.poll_error)}</span>` : "")}
+    </div></div>
+    <h3>Network</h3>
+    <div class="summary"><div class="panel">
+      ${kvRow("IP address", prNet(null, { ip: r.ip }))}${kvRow("MAC address", r.mac ? `<code>${esc(r.mac)}</code>` : "")}
+      ${kvRow("Hostname", esc(r.hostname))}${kvRow("DHCP name", esc(r.dhcp_name))}
+      ${kvRow("Switch port", prConn(null, r))}${kvRow("Port description", esc(r.port_alias))}
+    </div></div>
+    <h3>Supplies</h3><div id="prsup"></div>
+    <h3>Alerts on the printer</h3><div id="pralerts"></div>
+    <p id="prscanbox"><span data-ndcell="${esc(r.ip)}">${ndScanCell(r.ip)}</span></p>`);
+  table($("#prsup"), r.supplies || [], ["name", "kind", "level_bar", "flag"], {
+    labels: { level_bar: "left" },
+    cell: { level_bar: (v, s) => `<div class="toner">${tonerRow({ ...s, name: s.name })}</div>`,
+      flag: (v) => (v ? `<span class="pill ${v === "out" || v === "full" ? "bad" : "warn"}">${esc(v)}</span>` : "") } });
+  const al = r.alerts || [];
+  if (al.length) table($("#pralerts"), al, ["severity", "code", "text"], { cell: { severity: (v) => esc(sev[v] || v) } });
+  else $("#pralerts").innerHTML = `<p class="muted">None.</p>`;
+  $("#prscanbox").onclick = (e) => { const b = e.target.closest("[data-ndscan]"); if (b) ndScanStart([b.dataset.ndscan]); };
+}
 loaders.network = async () => {
-  const [nd, sc] = await Promise.all([post("/api/query", { dataset: "v_network_devices" }), api("/api/network-devices/scan").catch(() => ({ busy: {} }))]);
+  const [all, sc] = await Promise.all([post("/api/query", { dataset: "v_network_devices" }), api("/api/network-devices/scan").catch(() => ({ busy: {} }))]);
+  const nd = { ...all, rows: all.rows.filter((r) => r.kind !== "printer") };   // printers have their own section above
   ndScan.busy = { ...sc.busy };
+  loadPrinters();
   new Set(Object.values(ndScan.busy)).forEach(ndScanPoll);     // scans started earlier or by someone else
   $("#ndscanall").onclick = () => ndScanStart(null);
   $("#ndtable").onclick = (e) => { const b = e.target.closest("[data-ndscan]"); if (b) { e.stopPropagation(); ndScanStart([b.dataset.ndscan]); } };

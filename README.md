@@ -536,6 +536,27 @@ read over SNMP with the saved SNMP credentials). It is polled every 15 minutes b
 now* are on the same panel. The password or key is stored encrypted and never shown again.
 
 
+### Printers (Network tab, 0.48)
+
+The **Network** tab opens with **Printers**: a row of counts (printers, need attention, error, service needed, toner
+out, toner almost out, not responding; click one to show only those) and one row per printer with its status, name,
+model, serial number, toner bars per colour, why it needs attention, IP and MAC (the IP opens the printer's web page),
+the switch port it is plugged into (from the port map, by its MAC) and the page count. Click a row for every supply
+(drum, fuser, waste toner box...), the alerts the printer itself reports, its front panel text, hostname and DHCP name.
+
+Read over SNMP with the standard Printer-MIB and HOST-RESOURCES-MIB, which HP (JetDirect) and Sharp MFPs answer, like
+most makes; the same SNMP credentials as switches. A printer inside an IP range scanned with SNMP shows up by itself;
+add others with **Add printer** (an IP, a range like 10.0.5.20-40, or a subnet; only devices that answer as printers are
+kept). Printers no scan has reached for 30 minutes are polled in the background (Settings key `printers:every_min`).
+
+Status, worst first: **error** (jam, no paper, door open, offline, toner out, supply missing, output bin full),
+**service needed** (service requested, maintenance overdue, a drum/fuser/maintenance kit at end of life, hardware
+failure alert), **warning** (toner almost out, low paper, another warning), **ready**. Toner is *almost out* at 10% or
+less and *out* at 2% or less; a printer that only says "some left" (many Sharp models) shows **OK**. The dashboard has
+alerts for printers in error, toner out, service needed, toner almost out and not responding, and the report library
+has *Printers: status and toner* and *Printers needing attention*. Printer MACs no longer count as unknown devices.
+
+
 ### Faster on large networks, data retention (0.35)
 
 The Computers list, dashboard, switch pages and user pages stay fast as switch MAC tables, logons and Wi-Fi history

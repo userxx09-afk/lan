@@ -203,6 +203,12 @@ def _ip_from_octets(b: bytes) -> str | None:
 async def poll_device(ip: str, cfg: dict) -> dict:
     s = Snmp(ip, cfg)
     sysinfo = {k: _str(v) for k, v in (await s.get(SYS)).items()}
+    from .. import printers
+    if await printers.is_printer(s):
+        # a printer (Printer-MIB): status, supplies and alerts instead of a MAC table (see printers.py)
+        return dict(sys=sysinfo, printer=await printers.read(s), names={}, aliases={}, speeds={}, oper={}, admin={},
+                    last_change={}, fdb=[], neighbors={}, arp=[], port_vlan={}, fdb_method="", errors=s.errors[:20],
+                    vlan_note="")
     names = {i[0]: _str(v) for i, v in await s.walk(IF_NAME)}
     aliases = {i[0]: _str(v) for i, v in await s.walk(IF_ALIAS)}
     speeds = {i[0]: int(v) for i, v in await s.walk(IF_HIGHSPEED)}
@@ -439,6 +445,11 @@ def store(db: Session, ip: str, data: dict, threshold: int) -> str:
     uptime_ticks = int(sysd["uptime"]) if sysd["uptime"].isdigit() else None
     nd.uptime_s = uptime_ticks // 100 if uptime_ticks is not None else None
     nd.last_polled, nd.poll_error = now, None
+    if data.get("printer"):
+        from .. import printers
+        return printers.store(db, nd, data)
+    if nd.kind == "printer":
+        nd.kind = None                    # answered, but no longer as a printer (address reused)
     nd.poll_note = mac_table_note(data)
     db.flush()
 

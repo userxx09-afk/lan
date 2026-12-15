@@ -37,6 +37,52 @@ def _gjson(v) -> str:
     return json.dumps(v)
 
 
+def _demo_printers(db, access, now) -> None:
+    """HP and Sharp printers in every state the Printers section shows, each on an access switch port."""
+    from . import printers as pr
+    S = pr.supply
+    cmyk = lambda k, c, m, y, mx=100: [S("Black Toner", 21, 3, k, mx), S("Cyan Toner", 21, 3, c, mx),  # noqa: E731
+                                       S("Magenta Toner", 21, 3, m, mx), S("Yellow Toner", 21, 3, y, mx)]
+    rows = [
+        ("10.20.1.31", "HQ-F1-COPIER", "SHARP MX-3071", "SHARP MX-3071 Ver. 1.07", "MX3071-5303318X", "HQ floor 1 copy room",
+         cmyk(62, 48, 55, 71) + [S("Waste Toner Box", 4, 4, 80, 100), S("Drum (Black)", 9, 3, 64, 100)],
+         [], [], "idle", "Ready to copy", 184_220),
+        ("10.20.1.32", "HQ-F2-MFP", "SHARP MX-M3071", "SHARP MX-M3071 Ver. 1.05", "MXM3071-0518841Y", "HQ floor 2 east",
+         [S("Black Toner", 21, 3, 7, 100), S("Waste Toner Box", 4, 4, 60, 100), S("Developer", 10, 3, 55, 100)],
+         ["Low toner"], [{"severity": 4, "code": 1104, "text": "Toner low. Replace soon."}], "idle", "Toner Low", 96_410),
+        ("10.20.1.40", "HR-LJ-M428", "HP LaserJet Pro MFP M428fdw", "HP ETHERNET MULTI-ENVIRONMENT", "PHBLM42817", "HR office",
+         [S("Black Cartridge HP CF258A", 21, 3, 1, 100)], ["No toner"],
+         [{"severity": 3, "code": 1101, "text": "Black cartridge very low"}], "idle", "Replace black cartridge", 22_805),
+        ("10.20.1.41", "FRONTDESK-HP", "HP Color LaserJet MFP M479fdw", "HP ETHERNET MULTI-ENVIRONMENT", "CNBRM4791Q",
+         "Front desk", cmyk(70, 36, 9, 44, 1000 // 10), ["Jammed"],
+         [{"severity": 3, "code": 8, "text": "Jam in tray 2"}], "other", "Paper jam in Tray 2", 41_177),
+        ("10.30.0.25", "BR-EAST-SHARP", "SHARP MX-4071", "SHARP MX-4071 Ver. 1.11", "MX4071-6502013Z", "Branch-East",
+         cmyk(-3, -3, -3, -3) + [S("Drum (Black)", 9, 3, 0, 100), S("Fuser", 15, 3, 12, 100)], ["Service requested"],
+         [{"severity": 4, "code": 1112, "text": "Drum (Black) end of life. Call for service."}], "idle", "Call for service", 301_550),
+        ("10.20.1.42", "HQ-F1-LJ-E60165", "HP LaserJet E60165", "HP ETHERNET MULTI-ENVIRONMENT", "JPBCS9013D", "HQ floor 1 north",
+         [S("Black Cartridge HP 147A", 21, 3, 83, 100), S("Fuser Kit", 15, 3, 74, 100)], [],
+         [{"severity": 1, "code": 23, "text": "Sleep mode on"}], "idle", "Ready", 512_903),
+    ]
+    for n, (ip, name, model, descr, serial, loc, sup, bits, alerts, state, display, pages) in enumerate(rows):
+        mac = f"00:1b:a9:5c:{n:02x}:{(n * 37) % 256:02x}" if "SHARP" in model else f"a0:d3:c1:7e:{n:02x}:{(n * 53) % 256:02x}"
+        nd = NetworkDevice(ip=ip, sysname=name, sysdescr=descr, location=loc, last_polled=now)
+        db.add(nd)
+        db.flush()
+        pr.store(db, nd, {"printer": {"name": name, "model": model, "serial": serial, "device_status": 3 if bits else 2,
+                                      "state": state, "errors": bits, "supplies": sup, "alerts": alerts, "display": display,
+                                      "page_count": pages, "mac": mac}})
+        sw = access[n % len(access)]
+        port = SwitchPort(switch=sw, ifindex=600 + n, name=f"Gi1/0/{30 + n}" if sw.vendor == "Cisco" else f"1/1/{30 + n}",
+                          alias=f"{loc} printer", oper_up=True, speed_mbps=1000, mac_count=1, vlan=50, last_up=now)
+        db.add(port)
+        db.flush()
+        db.add(MacSighting(mac=mac, port_id=port.id, vlan=50, first_seen=now - timedelta(days=200), last_seen=now))
+        db.add(ArpEntry(ip=ip, mac=mac, source="core-sw01", last_seen=now))
+        if name == "HQ-F1-LJ-E60165":
+            nd.poll_error = "No SNMP response received before timeout"
+            nd.printer.updated = nd.last_polled = now - timedelta(hours=5)
+
+
 def seed(db) -> str:
     random.seed(7)
     now = utcnow()
@@ -206,6 +252,7 @@ def seed(db) -> str:
         db.add(ArpEntry(ip=ip, mac=vendor_mac, source="core-sw01", last_seen=now))
         if j == 0:          # the printer asked DHCP for a name
             db.add(IpSighting(ip=ip, hostname="BRN3C2AF4112233", mac=vendor_mac, source="dhcp:DC01", first_seen=now, last_seen=now))
+    _demo_printers(db, access, now)
     # something with no IP or name at all: only its MAC is known
     odd = SwitchPort(switch=access[2], ifindex=210, name="1/1/44", alias="Lab bench", oper_up=True, speed_mbps=100, mac_count=1)
     db.add(odd)

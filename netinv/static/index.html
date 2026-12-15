@@ -253,6 +253,15 @@
   </section>
 
   <section id="network" class="tab">
+    <h2 id="prheading">Printers</h2>
+    <div id="prcallout" class="kpis prcallout"></div>
+    <div class="toolbar"><input id="prfilter" placeholder="Filter by name, model, serial, IP or port">
+      <button id="prscanall" class="ghost" title="Poll every printer below over SNMP now">Scan printers</button>
+      <form id="pradd" class="inline"><input id="praddip" placeholder="Add printer: IP, range or subnet" autocomplete="off"
+        title="Printers inside an IP range you scan with SNMP show up on their own. Add others here: they are polled from then on.">
+        <button>Add</button></form>
+      <span id="prnote" class="small muted"></span></div>
+    <div id="prtable"></div>
     <h2>Network devices</h2>
     <div class="toolbar"><button id="ndscanall" title="Poll every network device below over SNMP now">Scan all</button>
       <span id="ndscannote"></span></div>
