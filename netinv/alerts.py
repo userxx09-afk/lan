@@ -28,6 +28,11 @@ def _active(where: str) -> str:
     return f"SELECT {DEV_COLS} FROM v_devices WHERE (ad_enabled IS NULL OR ad_enabled = TRUE) AND ({where}) ORDER BY hostname"
 
 
+def _printers(where: str) -> str:
+    return ("SELECT name, model, ip, status, status_detail, toner_out, toner_low, toner_min_pct, switch_name, switch_port, "
+            f"location, last_polled FROM v_printers WHERE {where} ORDER BY name")
+
+
 def _cfg(key, default):
     return settings.insights.get(key, default)
 
@@ -75,6 +80,10 @@ def _days(n):
 RULES: list[tuple[str, str, str, callable]] = [
     # ---- High priority
     ("os_eol", HIGH, "OS: End of life (no longer supported)", os_eol_rows),
+    ("printer_error", HIGH, "Printers: Error (jam, no paper, door open, offline, toner out)",
+     lambda db: _q(db, _printers("status = 'error'"))),
+    ("printer_toner_out", HIGH, "Printers: Toner out",
+     lambda db: _q(db, _printers("toner_out IS NOT NULL"))),
     ("scan_denied", HIGH, "Scan issues: WinRM access denied",
      lambda db: _q(db, _active("scan_error_kind = 'access_denied'").replace(DEV_COLS, DEV_COLS + ", scan_error"))),
     ("disk_server_1gb", HIGH, "Disk: Servers with less than 1 GB free",
@@ -118,7 +127,14 @@ RULES: list[tuple[str, str, str, callable]] = [
      lambda db: _q(db, "SELECT name, catalog_id, MAX(latest_version) AS latest_version, COUNT(DISTINCT hostname) AS computers "
                        "FROM v_software WHERE status = 'outdated' GROUP BY name, catalog_id ORDER BY computers DESC")),
     ("unknown_mac", IMPORTANT, "Network: Unknown devices on switch ports",
-     lambda db: _q(db, "SELECT mac, ip, switch_name, port, vlan, last_seen FROM v_port_map WHERE hostname IS NULL ORDER BY switch_name, port")),
+     lambda db: _q(db, "SELECT mac, ip, switch_name, port, vlan, last_seen FROM v_port_map WHERE hostname IS NULL "
+                       "AND (device_kind IS NULL OR device_kind <> 'printer') ORDER BY switch_name, port")),
+    ("printer_service", IMPORTANT, "Printers: Service needed",
+     lambda db: _q(db, _printers("status = 'service'"))),
+    ("printer_toner_low", IMPORTANT, "Printers: Toner almost out",
+     lambda db: _q(db, _printers("toner_low IS NOT NULL"))),
+    ("printer_no_response", IMPORTANT, "Printers: Not responding",
+     lambda db: _q(db, _printers("poll_error IS NOT NULL").replace("toner_out,", "toner_out, poll_error,"))),
     # ---- Informational
     ("build_win11", INFO, "OS: Not latest build of Windows 11", lambda db: not_latest_build(db, "Windows 11")),
     ("build_win10", INFO, "OS: Not latest build of Windows 10", lambda db: not_latest_build(db, "Windows 10")),

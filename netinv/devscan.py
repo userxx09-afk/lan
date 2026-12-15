@@ -94,8 +94,9 @@ def _prune() -> None:
         DONE.pop(k, None)
 
 
-def start(db: Session, who: str, ips: list[str] | None) -> dict:
-    """Starts the scan in its own thread. ips None = every network device. Raises ValueError with a message for the user."""
+def start(db: Session, who: str, ips: list[str] | None, add: bool = False) -> dict:
+    """Starts the scan in its own thread. ips None = every network device. add = the IPs need not be known yet
+    (Printers > Add printer): whatever answers is saved. Raises ValueError with a message for the user."""
     known = {d.ip: d for d in db.scalars(select(NetworkDevice))}
     if ips is None:
         ips = sorted(known, key=lambda ip: (known[ip].sysname or ip).lower())
@@ -106,9 +107,9 @@ def start(db: Session, who: str, ips: list[str] | None) -> dict:
     else:
         ips = list(dict.fromkeys(i.strip() for i in ips if i and i.strip()))
         unknown = [i for i in ips if i not in known]
-        if unknown or not ips:
+        if (unknown and not add) or not ips:
             raise ValueError(f"Not a known network device: {', '.join(unknown) or '(none given)'}")
-        what = ", ".join(known[i].sysname or i for i in ips)
+        what = ", ".join(known[i].sysname or i if i in known else i for i in ips[:20]) + (f" (+{len(ips) - 20} more)" if len(ips) > 20 else "")
     with _lock:
         taken = [i for i in ips if i in BUSY]
         if taken and len(taken) == len(ips):
@@ -121,7 +122,7 @@ def start(db: Session, who: str, ips: list[str] | None) -> dict:
     oneshot.ACTIVE[key] = {"name": name, "who": who}
     db.add(AuditLog(actor=who, action="scan.device", target=what[:120], result=f"started: SNMP poll of {len(ips)} device(s)"))
     db.commit()
-    threading.Thread(target=_run, args=(key, name, what, ips, who), daemon=True, name=key).start()
+    threading.Thread(target=_run, args=(key, name, what, ips, who, add), daemon=True, name=key).start()
     return {"ok": True, "key": key, "ips": ips, "skipped": taken,
             "output": f"Scanning {what} over SNMP" + (f" ({len(taken)} already being scanned)" if taken else "") + "."}
 
@@ -152,7 +153,7 @@ async def _poll(db: Session, ips: list[str], creds: dict[str, list[dict]], paral
     return await asyncio.gather(*(one(ip) for ip in ips))
 
 
-def _run(key: str, name: str, what: str, ips: list[str], who: str) -> None:
+def _run(key: str, name: str, what: str, ips: list[str], who: str, add: bool = False) -> None:
     from .collectors import snmp
     from .correlate import track_port_moves
     from . import jobs
@@ -178,6 +179,9 @@ def _run(key: str, name: str, what: str, ips: list[str], who: str) -> None:
                         nd.poll_error = err[:2000]
                     results[ip] = {"ok": False, "message": err if err != "cancelled" else "Cancelled before it started"}
                     db.commit()
+                    continue
+                if add and not data.get("printer") and nd is None:
+                    results[ip] = {"ok": False, "message": "answers SNMP but is not a printer (no Printer-MIB): not added"}
                     continue
                 try:
                     line = snmp.store(db, ip, data, settings.snmp.get("uplink_mac_threshold", 6))
@@ -205,6 +209,9 @@ def _run(key: str, name: str, what: str, ips: list[str], who: str) -> None:
                     msg += " (" + "; ".join(fails[:5]) + ("; …" if len(fails) > 5 else "") + ")"
             if moved:
                 msg += f". {moved} PCs moved port."
+            found = sum(1 for r in results.values() if r["ok"] and ": printer, " in r["message"])
+            if add and len(ips) > 1:
+                msg = f"{found} printer{'' if found == 1 else 's'} found at {len(ips)} addresses"
             ok = good > 0
             if prog.stop.is_set():
                 ok, msg = False, f"Cancelled by {prog.cancelled_by or 'someone'}. " + msg

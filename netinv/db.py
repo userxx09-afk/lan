@@ -249,7 +249,33 @@ class NetworkDevice(Base):
     last_polled: Mapped[datetime | None] = mapped_column(DateTime)
     poll_error: Mapped[str | None] = mapped_column(Text)
     poll_note: Mapped[str | None] = mapped_column(Text)            # MACs found and how, or why none (last poll)
+    kind: Mapped[str | None] = mapped_column(String(16))           # "printer" when it answers the Printer-MIB, else a switch/router
+    mac: Mapped[str | None] = mapped_column(String(17))            # its own MAC (printers: ifPhysAddress), to find its switch port
     ports: Mapped[list[SwitchPort]] = relationship(back_populates="switch", cascade="all, delete-orphan")
+    printer: Mapped[Printer | None] = relationship(cascade="all, delete-orphan", uselist=False)
+
+
+class Printer(Base):
+    """A network printer's state at its last SNMP poll (Printer-MIB + HOST-RESOURCES-MIB, see printers.py). One row per
+    network device that answered as a printer; its IP, hostname, MAC and switch port come from that device."""
+    __tablename__ = "printers"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), unique=True)
+    name: Mapped[str | None] = mapped_column(String(255))          # prtGeneralPrinterName, else sysName
+    model: Mapped[str | None] = mapped_column(String(255))         # hrDeviceDescr
+    serial: Mapped[str | None] = mapped_column(String(128))
+    status: Mapped[str | None] = mapped_column(String(16))         # ready / warning / service / error
+    status_detail: Mapped[str | None] = mapped_column(Text)        # why: "Jammed; Cyan toner out", "; " separated
+    state: Mapped[str | None] = mapped_column(String(32))          # hrPrinterStatus: idle / printing / warming up
+    display: Mapped[str | None] = mapped_column(Text)              # front panel text, when the printer shares it
+    page_count: Mapped[int | None] = mapped_column(Integer)
+    toner_min_pct: Mapped[int | None] = mapped_column(Integer)     # lowest toner/ink level reported, in %
+    toner_low: Mapped[str | None] = mapped_column(String(255))     # colours almost out, e.g. "Cyan, Black"
+    toner_out: Mapped[str | None] = mapped_column(String(255))     # colours out
+    supplies: Mapped[str | None] = mapped_column(Text)             # JSON list: name, kind, color, level, max, pct, flag
+    alerts: Mapped[str | None] = mapped_column(Text)               # JSON list: severity, code, text
+    status_since: Mapped[datetime | None] = mapped_column(DateTime)
+    updated: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class SwitchPort(Base):

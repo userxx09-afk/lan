@@ -312,12 +312,41 @@ def scheduler_loop(stop: threading.Event) -> None:
             for jid in due:
                 threading.Thread(target=run_scan_job, args=(jid,), daemon=True).start()
             _wlc_tick()
+            _printer_tick()
         except Exception:
             log.exception("scheduler")
         stop.wait(30)
 
 
 _wlc_busy = threading.Lock()
+_printer_busy = threading.Lock()
+
+
+def _printer_tick() -> None:
+    """Polls known printers that no scan has reached for printers.every_min minutes (printers added by IP outside
+    the scanned ranges, mostly), so toner and status stay current."""
+    from . import printers
+
+    def run(ips):
+        try:
+            with SessionLocal() as db:
+                printers.poll(db, ips)
+        except Exception as exc:
+            log.warning("printer poll: %s", exc)
+        finally:
+            _printer_busy.release()
+    if not _printer_busy.acquire(blocking=False):
+        return
+    try:
+        with SessionLocal() as db:
+            ips = printers.due(db)
+    except Exception:
+        _printer_busy.release()
+        raise
+    if not ips:
+        _printer_busy.release()
+        return
+    threading.Thread(target=run, args=(ips,), daemon=True, name="printer-poll").start()
 
 
 def _wlc_tick() -> None:

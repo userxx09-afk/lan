@@ -72,6 +72,8 @@ LIBRARY: list[tuple[str, str, str, dict]] = [
     ("net_unknown", "Network", "Unknown MAC addresses on access ports", {"spec": S("v_port_map", ["mac", "dhcp_name", "ip", "dhcp_ip", "switch_name", "port", "vlan", "last_seen"], [F("hostname", "empty")], "switch_name")}),
     ("net_moves", "Network", "Computers that moved switch port", {"spec": S("v_changes", ["time", "hostname", "detail"], [F("kind", "eq", "moved")], "time", True)}),
     ("net_devices", "Network", "Network devices", {"spec": S("v_network_devices", ["sysname", "ip", "vendor", "location", "port_count", "last_polled", "poll_error"], sort="sysname")}),
+    ("net_printers", "Network", "Printers: status and toner", {"spec": S("v_printers", ["name", "model", "serial", "status", "status_detail", "toner_min_pct", "toner_low", "toner_out", "ip", "mac", "switch_name", "switch_port", "location", "page_count", "last_polled"], sort="name")}),
+    ("net_printers_attention", "Network", "Printers needing attention", {"spec": S("v_printers", ["name", "model", "status", "status_detail", "toner_low", "toner_out", "ip", "switch_name", "switch_port", "location", "status_since"], [F("status", "ne", "ready")], "name")}),
     ("net_ports_down", "Network", "Switch ports down", {"spec": S("v_switch_ports", ["switch_name", "port", "alias", "status", "last_active", "status_since", "neighbor"], [F("status", "ne", "up")], "last_active")}),
 
     ("lg_last_user", "Logons", "Last user per computer", {"spec": S("v_devices", ["hostname", "last_user", "last_user_logon", "current_user"], sort="hostname")}),

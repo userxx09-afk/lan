@@ -24,6 +24,7 @@ DATASETS = {
     "v_disks": "Disks",
     "v_switch_ports": "Switch ports",
     "v_network_devices": "Network devices",
+    "v_printers": "Printers (status, toner, switch port)",
     "v_domain_controllers": "Domain controllers",
     "v_users": "AD users (one row per user)",
     "v_physical_disks": "Physical disks and health",

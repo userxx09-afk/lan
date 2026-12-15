@@ -87,10 +87,31 @@ VIEWS: dict[str, str] = {
         FROM switch_ports sp JOIN network_devices nd ON nd.id = sp.switch_id
     """,
     "v_network_devices": """
-        SELECT sysname, ip, vendor, location, sysdescr, uptime_s, last_polled, poll_error, poll_note,
+        SELECT sysname, ip, vendor, location, sysdescr, uptime_s, last_polled, poll_error, poll_note, kind,
                (SELECT COUNT(*) FROM mac_sightings ms JOIN switch_ports p2 ON p2.id = ms.port_id WHERE p2.switch_id = nd.id) AS mac_count,
                (SELECT COUNT(*) FROM switch_ports p WHERE p.switch_id = nd.id) AS port_count
         FROM network_devices nd
+    """,
+    # One row per printer (printers.py): status and toner from its last poll; IP, MAC and hostname from the device;
+    # the switch port from the port map (by the printer's MAC, else the MAC the ARP table has for its IP).
+    "v_printers": """
+        SELECT name, model, serial, vendor, status, status_detail, state, toner_min_pct, toner_low, toner_out,
+               page_count, display, ip, mac, hostname, location,
+               (SELECT pm.switch_name FROM port_map pm WHERE pm.mac = x.mac) AS switch_name,
+               (SELECT pm.switch_ip FROM port_map pm WHERE pm.mac = x.mac) AS switch_ip,
+               (SELECT pm.port FROM port_map pm WHERE pm.mac = x.mac) AS switch_port,
+               (SELECT pm.port_alias FROM port_map pm WHERE pm.mac = x.mac) AS port_alias,
+               (SELECT pm.vlan FROM port_map pm WHERE pm.mac = x.mac) AS vlan,
+               (SELECT s.hostname FROM ip_sightings s WHERE s.mac = x.mac AND s.source LIKE 'dhcp:%' AND s.hostname IS NOT NULL
+                 ORDER BY s.last_seen DESC LIMIT 1) AS dhcp_name,
+               status_since, last_polled, poll_error
+        FROM (
+          SELECT p.name, p.model, p.serial, nd.vendor, p.status, p.status_detail, p.state, p.toner_min_pct, p.toner_low,
+                 p.toner_out, p.page_count, p.display, nd.ip, nd.sysname AS hostname, nd.location, p.status_since,
+                 p.updated AS last_polled, nd.poll_error,
+                 COALESCE(nd.mac, (SELECT a.mac FROM arp_entries a WHERE a.ip = nd.ip ORDER BY a.last_seen DESC LIMIT 1)) AS mac
+          FROM printers p JOIN network_devices nd ON nd.id = p.device_id
+        ) x
     """,
     "v_domain_controllers": """
         SELECT hostname, fqdn, os, os_version, site, is_gc, fsmo_roles, last_seen FROM domain_controllers
@@ -226,7 +247,9 @@ MAC_OWNER_HOST, MAC_OWNER_VIA = _OWNER.format(col="h"), _OWNER.format(col="via")
 PORT_MAP_LIVE = """
         SELECT mac, switch_name, switch_ip, port, port_alias, vlan, last_seen, first_seen, ip,
                hostname, matched_by,
-               CASE WHEN hostname IS NOT NULL THEN 'computer' WHEN mac = neighbor_mac THEN neighbor_kind END AS device_kind,
+               CASE WHEN hostname IS NOT NULL THEN 'computer' WHEN mac = neighbor_mac THEN neighbor_kind
+                    WHEN mac IN (SELECT pn.mac FROM network_devices pn WHERE pn.kind = 'printer' AND pn.mac IS NOT NULL)
+                    THEN 'printer' END AS device_kind,
                CASE WHEN neighbor_kind = 'phone' THEN neighbor END AS phone,
                -- for MACs that are not one of our computers: the DHCP lease's IP and the name the device asked for
                (SELECT s.ip FROM ip_sightings s WHERE s.mac = x.mac AND s.source LIKE 'dhcp:%'
@@ -250,7 +273,7 @@ PORT_MAP_COLS = ["mac", "switch_name", "switch_ip", "port", "port_alias", "vlan"
                  "matched_by", "device_kind", "phone", "dhcp_ip", "dhcp_name"]
 
 VIEW_ORDER = ["v_mac_owner", "v_port_map", "v_user_devices", "v_disks", "v_software", "v_updates", "v_logons",
-              "v_switch_ports", "v_network_devices", "v_domain_controllers", "v_devices", "v_changes",
+              "v_switch_ports", "v_network_devices", "v_printers", "v_domain_controllers", "v_devices", "v_changes",
               "v_users", "v_physical_disks", "v_audit"]
 
 

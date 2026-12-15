@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import bindparam, select, text
 
-from . import __version__, actions, alerts, auth, catalog, exclusions, exports, fixes, groups, jira, jobs, library, logs, devscan, oneshot, portmap, reports, retention, scanning, updater, wireless
+from . import __version__, actions, alerts, auth, catalog, exclusions, exports, fixes, groups, jira, jobs, library, logs, devscan, oneshot, portmap, printers, reports, retention, scanning, updater, wireless
 from .config import settings
 from .correlate import MAC_OWNER_HOST, MAC_OWNER_VIA, create_views
 from datetime import datetime, timedelta
@@ -408,7 +408,9 @@ def summary(db=Depends(db_session)):
             "inventoried": q("SELECT COUNT(*) FROM devices WHERE agent_last_report IS NOT NULL"),
             "not_inventoried": q("SELECT COUNT(*) FROM devices WHERE agent_last_report IS NULL"),
             "domain_controllers": q("SELECT COUNT(*) FROM domain_controllers"),
-            "network_devices": q("SELECT COUNT(*) FROM network_devices"),
+            "network_devices": q("SELECT COUNT(*) FROM network_devices WHERE kind IS NULL OR kind <> 'printer'"),
+            "printers": q("SELECT COUNT(*) FROM printers"),
+            "printers_attention": q("SELECT COUNT(*) FROM printers WHERE status <> 'ready'"),
             "mapped_to_port": q("SELECT COUNT(DISTINCT hostname) FROM port_map WHERE hostname IS NOT NULL"),
             "users": q("SELECT COUNT(*) FROM (SELECT DISTINCT username FROM logon_events) u"),
         },
@@ -2511,6 +2513,53 @@ def network_devices_scanning():
 @app.get("/api/network-devices/scan/{n}", dependencies=UI)
 def network_devices_scan_status(n: int):
     return devscan.status(f"once:{n}")
+
+
+# ----------------------------------------------------------------- printers (see printers.py)
+@app.get("/api/printers", dependencies=UI)
+def printers_list(db=Depends(db_session)):
+    """Every printer with its supplies and alerts (JSON kept on the printers table) for the Network tab."""
+    portmap.ensure_fresh(db)
+    rows = reports.run_query(db, "v_printers", sort="name", limit=5000)["rows"]
+    extra = {r.ip: (r.supplies, r.alerts) for r in db.execute(text(
+        "SELECT nd.ip, p.supplies, p.alerts FROM printers p JOIN network_devices nd ON nd.id = p.device_id"))}
+    for r in rows:
+        sup, al = extra.get(r["ip"], (None, None))
+        r["supplies"], r["alerts"] = json.loads(sup or "[]"), json.loads(al or "[]")
+    return {"rows": rows, "busy": devscan.busy(), "every_min": printers.every_min(db),
+            "low_pct": printers.LOW_PCT, "out_pct": printers.OUT_PCT}
+
+
+class PrinterAddIn(BaseModel):
+    targets: str                         # IPs, a-b ranges or CIDRs, comma separated
+
+
+@app.post("/api/printers/add")
+def printers_add(body: PrinterAddIn, actor=Depends(ui_auth), db=Depends(db_session)):
+    """Poll printers by address now (they need not be in a scanned IP range). Each that answers as a printer is kept
+    and polled every printers.every_min minutes after that."""
+    from .collectors import snmp as snmp_c
+    try:
+        ips = snmp_c.expand_targets([x for x in body.targets.replace(";", ",").split(",")])
+    except ValueError as exc:
+        raise HTTPException(400, f"Not an IP, range or CIDR: {exc}")
+    import ipaddress
+    bad = []
+    for ip in ips:
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            bad.append(ip)
+    if bad:
+        raise HTTPException(400, f"Not an IP address: {', '.join(bad[:5])}. Give IPs, a range (10.0.5.20-40) or a subnet.")
+    if not ips:
+        raise HTTPException(400, "Enter a printer's IP address, a range (10.0.5.20-40) or a subnet (10.0.5.0/24).")
+    if len(ips) > 1024:
+        raise HTTPException(400, f"That is {len(ips)} addresses: give at most 1024 at a time.")
+    try:
+        return devscan.start(db, actor, ips, add=True)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 # ----------------------------------------------------------------- scan schedule (see jobs.py)
