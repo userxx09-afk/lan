@@ -18,7 +18,7 @@ from datetime import timedelta
 from pysnmp.proto.rfc1905 import EndOfMibView, NoSuchInstance, NoSuchObject
 from pysnmp.hlapi.v3arch.asyncio import (
     CommunityData, ContextData, ObjectIdentity, ObjectType, SnmpEngine, UdpTransportTarget,
-    UsmUserData, bulk_walk_cmd, get_cmd, usmAesCfb128Protocol, usmHMACSHAAuthProtocol,
+    UsmUserData, bulk_walk_cmd, get_cmd, usmAesCfb128Protocol, usmHMACSHAAuthProtocol, walk_cmd,
 )
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -27,7 +27,7 @@ from ..db import ArpEntry, Device, MacSighting, NetworkDevice, SwitchPort, norm_
 
 log = logging.getLogger(__name__)
 
-SYS = {"descr": "1.3.6.1.2.1.1.1.0", "uptime": "1.3.6.1.2.1.1.3.0",
+SYS = {"descr": "1.3.6.1.2.1.1.1.0", "uptime": "1.3.6.1.2.1.1.3.0", "objid": "1.3.6.1.2.1.1.2.0",
        "name": "1.3.6.1.2.1.1.5.0", "location": "1.3.6.1.2.1.1.6.0"}
 IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"
 IF_ALIAS = "1.3.6.1.2.1.31.1.1.1.18"
@@ -79,7 +79,12 @@ class Snmp:
             return UsmUserData(self.cfg["v3_user"], self.cfg.get("v3_auth_key"), self.cfg.get("v3_priv_key"),
                                authProtocol=usmHMACSHAAuthProtocol, privProtocol=usmAesCfb128Protocol)
         community = self.cfg.get("community", "public")
-        return CommunityData(f"{community}@{vlan}" if vlan else community, mpModel=1)
+        # SNMPv1 (mpModel 0): many printers (older Sharp, Kyocera, Brother and JetDirect cards) answer v1 only
+        return CommunityData(f"{community}@{vlan}" if vlan else community, mpModel=0 if self.v1 else 1)
+
+    @property
+    def v1(self) -> bool:
+        return str(self.cfg.get("version", "2c")) == "1"
 
     def context(self, vlan: int | None = None):
         if vlan and str(self.cfg.get("version", "2c")) == "3":
@@ -95,17 +100,35 @@ class Snmp:
     async def get(self, oids: dict) -> dict:
         err, status, _, binds = await get_cmd(self.engine, self.auth(), await self._tgt(), self.context(),
                                               *[ObjectType(ObjectIdentity(o)) for o in oids.values()])
-        if err or status:
-            raise RuntimeError(str(err or status.prettyPrint()))
+        if err:
+            raise RuntimeError(str(err))
+        if status:
+            # SNMPv1 fails the whole request when one object is missing (noSuchName): ask one at a time, keep what answers
+            out = {}
+            for k, o in oids.items():
+                e2, st2, _, b2 = await get_cmd(self.engine, self.auth(), await self._tgt(), self.context(),
+                                               ObjectType(ObjectIdentity(o)))
+                if e2:
+                    raise RuntimeError(str(e2))
+                out[k] = "" if st2 else b2[0][1]
+            if not any(_str(v) for v in out.values()):
+                raise RuntimeError(str(status.prettyPrint()))
+            return out
         return {k: binds[i][1] for i, k in enumerate(oids)}
 
     async def walk(self, oid: str, vlan: int | None = None) -> list[tuple[tuple[int, ...], object]]:
         """Return [(index suffix, value)] for every row under `oid`."""
         base = tuple(int(x) for x in oid.split("."))
         out = []
-        async for err, status, _, binds in bulk_walk_cmd(
-                self.engine, self.auth(vlan), await self._tgt(), self.context(vlan), 0, 25,
-                ObjectType(ObjectIdentity(oid)), lexicographicMode=False):
+        # v1 has no GETBULK: walk with GETNEXT. Some printers also choke on big bulk replies (tooBig), so they ask
+        # for fewer rows per request (cfg max_rep).
+        if self.v1:
+            it = walk_cmd(self.engine, self.auth(vlan), await self._tgt(), self.context(vlan),
+                          ObjectType(ObjectIdentity(oid)), lexicographicMode=False)
+        else:
+            it = bulk_walk_cmd(self.engine, self.auth(vlan), await self._tgt(), self.context(vlan), 0,
+                               int(self.cfg.get("max_rep", 25)), ObjectType(ObjectIdentity(oid)), lexicographicMode=False)
+        async for err, status, _, binds in it:
             if err or status:
                 self.errors.append(f"{oid}{f' (VLAN {vlan})' if vlan else ''}: {err or status.prettyPrint()}")
                 break
@@ -204,11 +227,15 @@ async def poll_device(ip: str, cfg: dict) -> dict:
     s = Snmp(ip, cfg)
     sysinfo = {k: _str(v) for k, v in (await s.get(SYS)).items()}
     from .. import printers
-    if await printers.is_printer(s):
+    if await printers.is_printer(s, sysinfo):
         # a printer (Printer-MIB): status, supplies and alerts instead of a MAC table (see printers.py)
         return dict(sys=sysinfo, printer=await printers.read(s), names={}, aliases={}, speeds={}, oper={}, admin={},
                     last_change={}, fdb=[], neighbors={}, arp=[], port_vlan={}, fdb_method="", errors=s.errors[:20],
                     vlan_note="")
+    if cfg.get("printer_only"):
+        # looking for printers (printerscan.py): don't walk a switch's whole MAC table to find out it isn't one
+        return dict(sys=sysinfo, names={}, aliases={}, speeds={}, oper={}, admin={}, last_change={}, fdb=[], neighbors={},
+                    arp=[], port_vlan={}, fdb_method="", errors=s.errors[:20], vlan_note="", not_printer=True)
     names = {i[0]: _str(v) for i, v in await s.walk(IF_NAME)}
     aliases = {i[0]: _str(v) for i, v in await s.walk(IF_ALIAS)}
     speeds = {i[0]: int(v) for i, v in await s.walk(IF_HIGHSPEED)}

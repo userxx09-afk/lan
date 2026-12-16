@@ -2229,7 +2229,19 @@ const tonerCell = (v, r) => {
 const prConn = (v, r) => (r.switch_port ? `${portLink(r.switch_name, r.switch_ip, r.switch_port, `${r.switch_name || r.switch_ip} ${r.switch_port}`)}${r.vlan ? `<br><span class="small muted">VLAN ${esc(r.vlan)}</span>` : ""}`
   : `<span class="small muted" title="Its MAC wasn't found on an access port of a polled switch">not found on a switch</span>`);
 const prNet = (v, r) => `<a class="link" href="http://${esc(r.ip)}/" target="_blank" rel="noopener" title="Open the printer's web page">${esc(r.ip)}</a>`
+  + `${(r.other_ips || []).length ? ` <span class="small muted" title="The same printer (same serial, UUID or MAC) also answers at ${esc(r.other_ips.join(", "))}">+${r.other_ips.length}</span>` : ""}`
   + `${r.mac ? `<br><code class="small">${esc(r.mac)}</code>` : ""}`;
+// Identification (printerid.py): which sources found the printer and how sure we are it's one
+let PR_SRC = {};
+const prSrcLabel = (s) => PR_SRC[s] || s;
+const prConf = (pct) => (pct == null ? "" : `<span class="pill ${pct >= 80 ? "good" : pct >= 50 ? "warn" : "mute"}" title="How sure NetInventory is from all sources together">${pct}%</span>`);
+const PR_SHORT = { snmp: "SNMP", ipp: "IPP", mdns: "mDNS", pjl: "PJL", http: "HTTP", https: "HTTPS", ssdp: "UPnP", ssh: "SSH", telnet: "Telnet",
+  ftp: "FTP", smtp: "SMTP", wmi: "WMI", oui: "OUI", ports: "ports", arp: "ARP" };
+const prFoundBy = (v, r) => {
+  const src = (r.sources || []).length ? r.sources : r.status_source ? [r.status_source] : [];
+  const shown = src.filter((x) => x !== "ports" && x !== "arp");
+  return `<span class="nowrap" title="${esc(src.map(prSrcLabel).join(", "))}">${prConf(r.confidence)} <span class="small muted">${esc(shown.slice(0, 4).map((x) => PR_SHORT[x] || x).join(" · "))}${shown.length > 4 ? ` +${shown.length - 4}` : ""}</span></span>`;
+};
 const PR_CARDS = [
   ["", "Printers", "good", () => true],
   ["attention", "Need attention", "bad", (r) => r.status && r.status !== "ready"],
@@ -2243,6 +2255,7 @@ async function loadPrinters() {
   let d;
   try { d = await api("/api/printers"); } catch (e) { $("#prtable").innerHTML = `<p class="muted">${esc(errText(e))}</p>`; return; }
   prView.rows = d.rows;
+  PR_SRC = d.source_labels || {};
   Object.assign(ndScan.busy, d.busy || {});
   $("#prnote").textContent = d.rows.length ? `Polled every ${d.every_min} min. Toner almost out at ${d.low_pct}% or less, out at ${d.out_pct}%.` : "";
   renderPrinters();
@@ -2260,6 +2273,76 @@ async function loadPrinters() {
     ndScanPoll(r.key);
   };
   $("#prtable").onclick = (e) => { const b = e.target.closest("[data-ndscan]"); if (b) { e.stopPropagation(); ndScanStart([b.dataset.ndscan]); } };
+  $("#prfind").onsubmit = async (e) => {
+    e.preventDefault();
+    const q = $("#prfindq").value.trim();
+    if (!q) { $("#prfound").innerHTML = ""; return; }
+    let f;
+    try { f = await api(`/api/printers/find?q=${encodeURIComponent(q)}`); } catch (x) { toast(errText(x), true); return; }
+    prShowFound(`Look up “${q}”`, f.printers, f.others, f.as_mac
+      ? (f.oui_org ? `MAC maker (OUI ${esc(q.replace(/[^0-9a-f]/gi, "").slice(0, 6).toUpperCase())}): <b>${esc(f.oui_org)}</b>` : "MAC maker unknown or a random (locally administered) MAC") : "");
+  };
+  $("#prcand").onclick = async () => {
+    let c;
+    try { c = await api("/api/printers/candidates"); } catch (x) { toast(errText(x), true); return; }
+    prShowFound("Possible printers", [], c.rows, "MACs registered to printer makers (Lexmark, Sharp, Kyocera, Brother, Ricoh, Xerox, Zebra…) on switch ports, in ARP tables or DHCP leases, and addresses a search saw printer signs at. Check them to look for a printer there.");
+  };
+  $("#prsettings").onclick = prSettings;
+}
+function prShowFound(title, printersFound, others, note) {
+  const el = $("#prfound");
+  el.innerHTML = `<div class="panel prfound"><div class="row"><h3>${esc(title)}</h3><button class="ghost small" id="prfoundx">Close</button></div>
+    ${note ? `<p class="small muted">${note}</p>` : ""}
+    <div id="prfoundp"></div><div id="prfoundo"></div></div>`;
+  $("#prfoundx").onclick = () => { el.innerHTML = ""; };
+  if (printersFound.length) {
+    table($("#prfoundp"), printersFound, ["status", "name", "vendor", "model", "serial", "ip", "connection"], {
+      rowClick: openPrinter, labels: { vendor: "make", ip: "IP / MAC", connection: "switch port" },
+      cell: { status: prStatus, ip: prNet, connection: prConn, name: (v, r) => `<a class="link">${esc(v || r.hostname || r.ip)}</a>` } });
+  } else if (title.startsWith("Look up")) $("#prfoundp").innerHTML = `<p class="muted">No printer on the list matches.</p>`;
+  if (others.length) {
+    $("#prfoundo").innerHTML = `<h3>${printersFound.length || title.startsWith("Look up") ? "Not on the printer list" : ""}</h3><div id="prfoundot"></div>`;
+    table($("#prfoundot"), others, ["vendor", "mac", "ip", "where", "hostname", "why", "check"], {
+      labels: { vendor: "make", where: "switch port", why: "why", check: "" },
+      cell: { mac: (v, r) => (v ? `<code>${esc(v)}</code>${r.oui_org ? `<br><span class="small muted">${esc(r.oui_org)}</span>` : ""}` : ""),
+        where: (v, r) => (r.switch_port ? portLink(r.switch_name, r.switch_ip, r.switch_port, `${r.switch_name || ""} ${r.switch_port}`) : ""),
+        vendor: (v, r) => esc(v || "") + (r.model ? `<br><span class="small">${esc(r.model)}</span>` : ""),
+        check: (v, r) => (r.ip ? `<button class="ghost small" data-prcheck="${esc(r.ip)}" title="Look for a printer at ${esc(r.ip)} with every source">Check</button>` : `<span class="small muted" title="No IP known for this MAC">no IP</span>`) } });
+    $("#prfoundot").onclick = (e) => { const b = e.target.closest("[data-prcheck]"); if (b) prFindAt(b.dataset.prcheck); };
+  } else if (!printersFound.length && !title.startsWith("Look up")) $("#prfoundo").innerHTML = `<p class="muted">None found.</p>`;
+}
+async function prFindAt(targets) {
+  let r;
+  try { r = await post("/api/printers/add", { targets }); } catch (x) { toast(errText(x), true); return; }
+  toast(r.output);
+  r.ips.forEach((ip) => { ndScan.busy[ip] = r.key; });
+  ndScanRender();
+  ndScanPoll(r.key);
+}
+async function prSettings() {
+  let o;
+  try { o = await api("/api/printers/settings"); } catch (x) { toast(errText(x), true); return; }
+  const m = Object.assign(document.createElement("div"), { className: "modal" });
+  m.innerHTML = `<form class="box"><h3>Printer discovery</h3>
+    <p class="small muted">How printers are found and identified, by Printers > Find printers, by IP ranges with Printers ticked and by the printer poll.</p>
+    <div class="checks">${o.all_sources.map((x) => `<label class="check"><input type="checkbox" name="src" value="${esc(x.id)}" ${o.sources.includes(x.id) ? "checked" : ""}> ${esc(x.label)}</label>`).join("")}</div>
+    <div>Keep an address as a printer from <input name="min" type="number" min="10" max="100" value="${o.min_pct}" style="width:5em;display:inline-block"> % sure
+      <div class="small muted">Without the Printer-MIB. One open 9100 port alone is 25%; a printer web page plus 9100 is about 60%.</div></div>
+    <label class="check"><input type="checkbox" name="pub" ${o.try_public ? "checked" : ""}> Also try SNMP community “public” (v2c and v1) when the stored credentials don't answer</label>
+    <label>Windows print servers to read queues from over WMI (comma separated)<input name="ps" value="${esc(o.print_servers)}" placeholder="PRINT01, PRINT02.corp.example.com"></label>
+    <div class="row"><button type="submit">Save</button><button type="button" class="ghost">Cancel</button></div></form>`;
+  document.body.appendChild(m);
+  m.querySelector(".ghost").onclick = () => m.remove();
+  m.querySelector("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await post("/api/printers/settings", { min_pct: +f.min.value || 50, sources: [...f.querySelectorAll("[name=src]:checked")].map((x) => x.value),
+        print_servers: f.ps.value, try_public: f.pub.checked });
+      toast("Printer discovery settings saved");
+      m.remove();
+    } catch (x) { toast(errText(x), true); }
+  };
 }
 function renderPrinters() {
   const rows = prView.rows;
@@ -2275,10 +2358,11 @@ function renderPrinters() {
     return;
   }
   shown.forEach((r) => { r.toner = (r.supplies || []).filter((s) => s.toner).map((s) => `${s.color || s.name} ${s.pct ?? ""}`).join(" "); r.connection = `${r.switch_name || ""} ${r.switch_port || ""}`; });
-  table($("#prtable"), shown, ["status", "name", "model", "serial", "toner", "status_detail", "ip", "connection", "location", "page_count", "last_polled", "scan"],
-    { filterEl: $("#prfilter"), rowTitle: "Show this printer's supplies, alerts and connection", rowClick: openPrinter,
-      labels: { status_detail: "why", ip: "IP / MAC", connection: "switch port", page_count: "pages", last_polled: "last polled", scan: "" },
-      cell: { status: prStatus, toner: tonerCell, ip: prNet, connection: prConn,
+  shown.forEach((r) => { r.found_by = (r.sources || []).map(prSrcLabel).join(" "); });
+  table($("#prtable"), shown, ["status", "name", "vendor", "model", "serial", "toner", "status_detail", "ip", "connection", "location", "found_by", "page_count", "last_polled", "scan"],
+    { filterEl: $("#prfilter"), rowTitle: "Show this printer's supplies, alerts, connection and how it was identified", rowClick: openPrinter,
+      labels: { vendor: "make", status_detail: "why", ip: "IP / MAC", connection: "switch port", found_by: "found by", page_count: "pages", last_polled: "last polled", scan: "" },
+      cell: { status: prStatus, toner: tonerCell, ip: prNet, connection: prConn, found_by: prFoundBy,
         name: (v, r) => { const h = r.hostname || r.dhcp_name; return `<a class="link">${esc(v || h || r.ip)}</a>${h && v && h.toLowerCase() !== v.toLowerCase() ? `<br><span class="small muted" title="Hostname">${esc(h)}</span>` : ""}`; },
         status_detail: (v) => `<div class="prwhy">${esc(v || "")}</div>`,
         page_count: (v) => (v != null ? Number(v).toLocaleString() : ""),
@@ -2303,7 +2387,27 @@ function openPrinter(r) {
     </div></div>
     <h3>Supplies</h3><div id="prsup"></div>
     <h3>Alerts on the printer</h3><div id="pralerts"></div>
-    <p id="prscanbox"><span data-ndcell="${esc(r.ip)}">${ndScanCell(r.ip)}</span></p>`);
+    <h3>Identification ${prConf(r.confidence)}</h3>
+    <p class="small muted">Each value is what most sources agree on, weighted by how reliable the source is; its % is how sure that is.
+      ${(r.other_ips || []).length ? `The same printer also answers at ${esc(r.other_ips.join(", "))}.` : ""}</p>
+    <div id="prident"></div>
+    <h3>What each source said</h3><div id="prev"><p class="muted">Loading…</p></div>
+    <p id="prscanbox"><span data-ndcell="${esc(r.ip)}">${ndScanCell(r.ip)}</span>
+      <button class="ghost small" id="prrefind" title="Look at this address again with every source (IPP, Bonjour, JetDirect, web page, UPnP, banners, print servers)">Identify again</button></p>`);
+  const F = { vendor: "Make", model: "Model", serial: "Serial number", mac: "MAC address", name: "Name", uuid: "UUID", location: "Location" };
+  const idr = Object.entries(F).filter(([k]) => (r.identity || {})[k]).map(([k, l]) => ({ field: l, ...(r.identity[k]) }));
+  if (idr.length) table($("#prident"), idr, ["field", "value", "pct", "sources", "others"], {
+    labels: { pct: "sure", sources: "from", others: "other answers" },
+    cell: { value: (v) => `<code>${esc(v)}</code>`, pct: (v) => prConf(v), sources: (v) => esc((v || []).map(prSrcLabel).join(", ")),
+      others: (v) => esc((v || []).map((o) => `${o.value} (${o.sources.map(prSrcLabel).join(", ")})`).join("; ")) } });
+  else $("#prident").innerHTML = `<p class="muted">Not identified yet: use Identify again.</p>`;
+  api(`/api/printers/evidence?ip=${encodeURIComponent(r.ip)}`).then((e) => {
+    if (!e.evidence.length) { $("#prev").innerHTML = `<p class="muted">Nothing stored yet (found by an older version's SNMP poll). Use Identify again.</p>`; return; }
+    table($("#prev"), e.evidence, ["label", "printer", "detail", "seen"], {
+      labels: { label: "source", printer: "says printer", seen: "when" },
+      cell: { printer: (v) => (v ? `${v}%` : `<span class="muted">no</span>`), detail: (v) => `<span class="small">${esc(v || "")}</span>` } });
+  }).catch((x) => { $("#prev").innerHTML = `<p class="muted">${esc(errText(x))}</p>`; });
+  $("#prrefind").onclick = () => prFindAt(r.ip);
   table($("#prsup"), r.supplies || [], ["name", "kind", "level_bar", "flag"], {
     labels: { level_bar: "left" },
     cell: { level_bar: (v, s) => `<div class="toner">${tonerRow({ ...s, name: s.name })}</div>`,
@@ -2509,8 +2613,9 @@ function listButton(bar, rows, sp, title) {
 const KIND = { windows: "Windows / AD (LDAP + WinRM)", snmp2: "SNMP v2c", snmp3: "SNMP v3" };
 const IPM = { ping: "Ping sweep: find which addresses are up, and mark known PCs online or offline",
   snmp: "SNMP: poll switches and routers (needs an SNMP credential)",
-  winrm: "WinRM sweep: find Windows PCs on port 5985 for the PC inventory (needs a Windows credential)" };
-const IPM_SHORT = { ping: "ping", snmp: "SNMP", winrm: "WinRM sweep" };
+  winrm: "WinRM sweep: find Windows PCs on port 5985 for the PC inventory (needs a Windows credential)",
+  printers: "Printers: find printers by SNMP (v2c, v1), IPP, Bonjour/mDNS, JetDirect, web page, UPnP, SSH/Telnet/FTP/SMTP banners and print servers (WMI), and identify make, model, serial and MAC" };
+const IPM_SHORT = { ping: "ping", snmp: "SNMP", winrm: "WinRM sweep", printers: "Printers" };
 const TKIND = { ad_domain: "Whole AD domain", ad_computer_path: "AD OU of computers", ad_user_path: "AD OU of users", ip_range: "IP range" };
 const THELP = {
   ad_domain: ["corp.example.com", "The whole domain: tick below whether to read its computers, its users or both. Domain controllers are always read. To scan only part of AD, pick an OU instead."],

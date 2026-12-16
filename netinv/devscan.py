@@ -169,9 +169,18 @@ def _run(key: str, name: str, what: str, ips: list[str], who: str, add: bool = F
             db.add(run)
             db.commit()
             targets = list(db.scalars(select(ScanTarget).order_by(ScanTarget.id)))
-            creds = {ip: _creds(db, ip, targets) for ip in ips}
-            polled = asyncio.run(_poll(db, ips, creds, int(settings.snmp.get("parallel", 20))))
             good = 0
+            if add:
+                # Printers > Find printers: every source (SNMP v2c/v1, IPP, Bonjour, JetDirect, web page, UPnP,
+                # banners, print servers), see printerscan.py
+                from . import printerscan
+                for ip, r in printerscan.scan(db, ips, prog=prog).items():
+                    results[ip] = {"ok": bool(r["ok"] and r["printer"]), "message": r["message"]}
+                    good += 1 if r["ok"] and r["printer"] else 0
+                polled = []
+            else:
+                creds = {ip: _creds(db, ip, targets) for ip in ips}
+                polled = asyncio.run(_poll(db, ips, creds, int(settings.snmp.get("parallel", 20))))
             for ip, data, err in polled:
                 nd = db.scalar(select(NetworkDevice).where(NetworkDevice.ip == ip))
                 if err:
@@ -210,6 +219,8 @@ def _run(key: str, name: str, what: str, ips: list[str], who: str, add: bool = F
             if moved:
                 msg += f". {moved} PCs moved port."
             found = sum(1 for r in results.values() if r["ok"] and ": printer, " in r["message"])
+            if add and len(ips) == 1:
+                msg = results[ips[0]]["message"]
             if add and len(ips) > 1:
                 msg = f"{found} printer{'' if found == 1 else 's'} found at {len(ips)} addresses"
             ok = good > 0

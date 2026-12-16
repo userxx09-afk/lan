@@ -22,7 +22,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .db import Credential, Device, DeviceNic, ScanTarget, get_setting, set_setting, utcnow
+from .db import Credential, Device, DeviceNic, NetworkDevice, ScanTarget, get_setting, set_setting, utcnow
 from .secrets import decrypt
 
 log = logging.getLogger(__name__)
@@ -374,7 +374,7 @@ async def _probe(ips: list[str], port: int, timeout: float = 1.0, parallel: int 
     return [ip for ip in await asyncio.gather(*(one(i) for i in ips)) if ip]
 
 
-IP_METHODS = ("ping", "snmp", "winrm")
+IP_METHODS = ("ping", "snmp", "winrm", "printers")
 
 
 def ip_methods(db: Session, t: ScanTarget) -> set[str]:
@@ -425,6 +425,16 @@ def run_ip(db: Session) -> str:
                 snmp_creds = _creds(db, [t], ("snmp2", "snmp3"))
                 parts.append(snmp.collect(db, {**settings.snmp, "targets": ips, "creds": snmp_creds}) if snmp_creds
                              else "SNMP ticked but no SNMP credential on this target")
+            if "printers" in methods:
+                # find printers by every source (printerscan.py): only the addresses that answered the ping sweep when
+                # it ran, and no second SNMP poll of devices the SNMP step just polled as switches/routers
+                from . import printerscan
+                pips = alive if "ping" in methods else ips
+                switches = set(db.scalars(select(NetworkDevice.ip).where(
+                    NetworkDevice.ip.in_(pips), NetworkDevice.kind.is_(None)))) if len(pips) <= 4096 else set()
+                res = printerscan.scan(db, pips, snmp_skip=switches)
+                n = sum(1 for r in res.values() if r["printer"] and r["ok"])
+                parts.append(f"{n} printer{'' if n == 1 else 's'} found")
             if "winrm" in methods:
                 if _creds(db, [t], ("windows",)):
                     winrm_ips = asyncio.run(_probe(ips, 5985))
