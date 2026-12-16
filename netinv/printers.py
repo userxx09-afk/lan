@@ -195,12 +195,37 @@ def evaluate(p: dict) -> dict:
             "toner_low": ", ".join(low) or None, "toner_out": ", ".join(out) or None}
 
 
-async def is_printer(s) -> bool:
-    """Answers the Printer-MIB (general or supplies table). A Windows print server lists its queues in
-    HOST-RESOURCES-MIB too, but has no Printer-MIB, so it stays a plain network device."""
+# sysObjectID prefixes of printer makers' agents (enterprise numbers). HP's is narrowed to JetDirect / net-peripherals
+# (1.3.6.1.4.1.11 alone is also HP's PCs and older switches).
+PRINTER_OBJIDS = {
+    "1.3.6.1.4.1.11.2.3.9": "HP", "1.3.6.1.4.1.2385": "Sharp", "1.3.6.1.4.1.367": "Ricoh", "1.3.6.1.4.1.1347": "Kyocera",
+    "1.3.6.1.4.1.641": "Lexmark", "1.3.6.1.4.1.2435": "Brother", "1.3.6.1.4.1.1602": "Canon", "1.3.6.1.4.1.253": "Xerox",
+    "1.3.6.1.4.1.18334": "Konica Minolta", "1.3.6.1.4.1.1248": "Epson", "1.3.6.1.4.1.10642": "Zebra",
+    "1.3.6.1.4.1.1129": "Toshiba", "1.3.6.1.4.1.2001": "OKI", "1.3.6.1.4.1.236": "Samsung", "1.3.6.1.4.1.11.2.3.9.1": "HP",
+}
+
+
+def objid_vendor(objid: str) -> str | None:
+    objid = (objid or "").strip()
+    best = max((k for k in PRINTER_OBJIDS if objid == k or objid.startswith(k + ".")), key=len, default=None)
+    return PRINTER_OBJIDS[best] if best else None
+
+
+async def is_printer(s, sysinfo: dict | None = None) -> bool:
+    """Answers the Printer-MIB (general or supplies table), or lists a printer in HOST-RESOURCES-MIB, or its agent
+    is a printer maker's (sysObjectID). A Windows print server lists its queues in HOST-RESOURCES-MIB too but has no
+    Printer-MIB, so a host whose sysDescr says Windows needs the Printer-MIB."""
     if await s.walk(PRT_GENERAL_CONFIG):
         return True
-    return bool(await s.walk(f"{SUP}.6"))
+    if await s.walk(f"{SUP}.6"):
+        return True
+    if objid_vendor(str((sysinfo or {}).get("objid") or "")):
+        return True
+    descr = str((sysinfo or {}).get("descr") or "").lower()
+    if "windows" in descr or ("linux" in descr and "printer" not in descr):
+        return False
+    types = [_text(v) for _, v in await s.walk(HR_DEVICE_TYPE)]
+    return any(t.endswith(HR_TYPE_PRINTER) for t in types)
 
 
 async def read(s) -> dict:
@@ -268,32 +293,70 @@ def vendor(sysdescr: str, model: str) -> str:
 
 def store(db: Session, nd: NetworkDevice, data: dict) -> str:
     """Save a printer poll (called from collectors.snmp.store when the device answered as a printer)."""
-    now = utcnow()
     p = data["printer"]
     if nd.kind != "printer" and nd.ports:
         nd.ports.clear()            # polled as a switch before this version: its two ports are noise
     nd.kind = "printer"
     nd.mac = p.get("mac") or nd.mac
-    nd.vendor = vendor(nd.sysdescr or "", p.get("model") or "")
+    nd.vendor = objid_vendor(str((data.get("sys") or {}).get("objid") or "")) or vendor(nd.sysdescr or "", p.get("model") or "")
     nd.poll_note = None
     db.flush()
+    pr = printer_row(db, nd)
+    ev = apply_status(pr, p, "snmp")
+    pr.name = (p.get("name") or nd.sysname or "")[:255] or None
+    pr.model = (p.get("model") or "")[:255] or None
+    pr.serial = (p.get("serial") or "")[:128] or None
+    pr.page_count = p.get("page_count")
+    return f"{pr.name or nd.ip}: printer, {ev['status']}" + (f" ({ev['detail']})" if ev["detail"] else "")
+
+
+def printer_row(db: Session, nd: NetworkDevice) -> Printer:
     pr = db.scalar(select(Printer).where(Printer.device_id == nd.id))
     if pr is None:
         pr = Printer(device_id=nd.id)
         db.add(pr)
+    return pr
+
+
+def apply_status(pr: Printer, p: dict, source: str) -> dict:
+    """Status, toner, supplies and alerts from one status reading (SNMP Printer-MIB or IPP, same shape)."""
+    now = utcnow()
     ev = evaluate(p)
     if pr.status != ev["status"]:
         pr.status_since = now
-    pr.name = (p.get("name") or nd.sysname or "")[:255] or None
-    pr.model = (p.get("model") or "")[:255] or None
-    pr.serial = (p.get("serial") or "")[:128] or None
     pr.status, pr.status_detail, pr.state = ev["status"], ev["detail"] or None, p.get("state")
-    pr.display, pr.page_count = p.get("display") or None, p.get("page_count")
+    pr.display = p.get("display") or None
     pr.toner_min_pct, pr.toner_low, pr.toner_out = ev["toner_min_pct"], ev["toner_low"], ev["toner_out"]
     pr.supplies = json.dumps(p.get("supplies") or [])
     pr.alerts = json.dumps([a for a in p.get("alerts") or [] if a.get("text")])
     pr.updated = now
-    return f"{pr.name or nd.ip}: printer, {ev['status']}" + (f" ({ev['detail']})" if ev["detail"] else "")
+    pr.status_source = source
+    return ev
+
+
+def apply_identity(db: Session, nd: NetworkDevice, pr: Printer, merged: dict) -> None:
+    """Make, model, serial, MAC and name from every source's evidence (printerid.merge), where they are surer than
+    what the printer's own status source left (an empty SNMP serial, a model only a print server driver named)."""
+    f = merged.get("fields") or {}
+
+    def good(k, pct=30):
+        return f.get(k, {}).get("value") if f.get(k, {}).get("pct", 0) >= pct else None
+    if good("vendor"):
+        nd.vendor = good("vendor")
+    if good("model") and (not pr.model or "snmp" not in f["model"]["sources"]):
+        pr.model = str(good("model"))[:255]
+    if good("serial", 20) and not pr.serial:
+        pr.serial = str(good("serial"))[:128]
+    if good("mac", 20):
+        nd.mac = good("mac")
+    if good("name", 20) and not pr.name:
+        pr.name = str(good("name"))[:255]
+    if good("location", 20) and not nd.location:
+        nd.location = str(good("location"))[:255]
+    pr.confidence = merged.get("printer_pct")
+    pr.sources = json.dumps(merged.get("sources") or [])
+    pr.identity = json.dumps(f, default=str)
+    pr.ident = merged.get("ident")
 
 
 # ------------------------------------------------------------------ polling printers outside the scanned IP ranges
@@ -317,35 +380,102 @@ def due(db: Session) -> list[str]:
 
 
 def poll(db: Session, ips: list[str]) -> str:
-    """Poll these printers now (scheduler). Uses the same credentials as Scan now."""
-    import asyncio
-    from . import devscan
-    from .collectors import snmp
-    from .config import settings
-    from .db import ScanTarget
+    """Poll these printers now (scheduler): SNMP with the same credentials as Scan now, and IPP for status where SNMP
+    doesn't answer (printerscan.scan, quick)."""
     import time
+    from . import printerscan
     for ip in ips:
         _tried[ip] = time.time()
-    targets = list(db.scalars(select(ScanTarget).order_by(ScanTarget.id)))
-    creds = {ip: devscan._creds(db, ip, targets) for ip in ips}
-    ok = 0
-    for ip, data, err in asyncio.run(devscan._poll(db, ips, creds, int(settings.snmp.get("parallel", 20)))):
-        nd = db.scalar(select(NetworkDevice).where(NetworkDevice.ip == ip))
-        if err:
-            if nd:
-                nd.poll_error = err[:2000]
-            db.commit()
-            continue
-        try:
-            snmp.store(db, ip, data, settings.snmp.get("uplink_mac_threshold", 6))
-            db.commit()
-            ok += 1
-        except Exception:
-            db.rollback()
-            log.exception("printer poll %s", ip)
+    res = printerscan.scan(db, ips, quick=True)
+    ok = sum(1 for r in res.values() if r["ok"])
     return f"{ok} of {len(ips)} printers answered"
 
 
 def summary(db: Session) -> dict:
     rows = list(db.scalars(select(Printer)))
     return {"printers": len(rows), "attention": sum(1 for p in rows if p.status and p.status != "ready")}
+
+
+# ------------------------------------------------------------------ one row per printer, possible printers, finding
+def group_rows(rows: list[dict]) -> list[dict]:
+    """One row per printer: addresses with the same identity key (serial / UUID / MAC, printerid.ident) are one
+    printer. The row kept is the one with a status source (SNMP, then IPP), then the most recently polled; the others'
+    addresses are listed in other_ips."""
+    groups: dict[str, list[dict]] = {}
+    for r in rows:
+        try:
+            r["sources"] = json.loads(r.get("sources") or "[]") if isinstance(r.get("sources"), str) else (r.get("sources") or [])
+        except ValueError:
+            r["sources"] = []
+        groups.setdefault(r.get("ident") or f"ip:{r['ip']}", []).append(r)
+    out = []
+    rank = {"snmp": 2, "ipp": 1}
+    for g in groups.values():
+        g.sort(key=lambda r: (rank.get(r.get("status_source") or "", 0), str(r.get("last_polled") or "")), reverse=True)
+        top = dict(g[0])
+        top["other_ips"] = [r["ip"] for r in g[1:]]
+        top["sources"] = list(dict.fromkeys(s for r in g for s in r["sources"]))
+        top["macs"] = [m for m in dict.fromkeys(r.get("mac") for r in g) if m]
+        out.append(top)
+    return out
+
+
+def candidates(db: Session, limit: int = 500) -> list[dict]:
+    """Devices that are probably printers but aren't on the list: a MAC whose OUI belongs to a maker that makes
+    (almost) only printers, seen on a switch port, in an ARP table or a DHCP lease; and addresses a printer search
+    saw printer hints at without reaching the bar. Each with its IP when one is known, so it can be checked."""
+    from sqlalchemy import text as sql
+    from . import printerid as pid
+    have_ips = {ip for (ip,) in db.execute(sql("SELECT ip FROM network_devices WHERE kind = 'printer'"))}
+    have_macs = {m for (m,) in db.execute(sql("SELECT mac FROM network_devices WHERE kind = 'printer' AND mac IS NOT NULL"))}
+    seen: dict[str, dict] = {}
+
+    def add(mac, ip, **kw):
+        mac = pid.norm_mac(mac)
+        if not mac or mac in have_macs or (ip and ip in have_ips):
+            return
+        org = pid.oui_vendor(mac)
+        v = pid.canon_vendor(org)
+        if not pid.printer_maker(v):
+            return
+        row = seen.setdefault(mac, {"mac": mac, "ip": None, "vendor": v, "oui_org": org, "switch_name": None,
+                                    "switch_ip": None, "switch_port": None, "hostname": None, "seen": None, "why": f"MAC maker {org}"})
+        for k, val in (("ip", ip), *kw.items()):
+            if val and not row.get(k):
+                row[k] = val
+    for r in db.execute(sql("SELECT mac, ip, dhcp_ip, switch_name, switch_ip, port, hostname, dhcp_name, last_seen, matched_by "
+                            "FROM port_map")).mappings():
+        if r["matched_by"] and r["hostname"]:
+            continue                                   # matched to one of our PCs
+        add(r["mac"], r["ip"] or r["dhcp_ip"], switch_name=r["switch_name"], switch_ip=r["switch_ip"], switch_port=r["port"],
+            hostname=r["dhcp_name"], seen=r["last_seen"])
+    for r in db.execute(sql("SELECT mac, ip, MAX(last_seen) AS seen FROM arp_entries GROUP BY mac, ip")).mappings():
+        add(r["mac"], r["ip"], seen=r["seen"])
+    for r in db.execute(sql("SELECT mac, ip, hostname, MAX(last_seen) AS seen FROM ip_sightings WHERE mac IS NOT NULL "
+                            "AND source LIKE 'dhcp:%' GROUP BY mac, ip, hostname")).mappings():
+        add(r["mac"], r["ip"], hostname=r["hostname"], seen=r["seen"])
+    out = list(seen.values())
+    # addresses a printer search saw printer hints at (an open 9100, a printer web page...) but didn't keep
+    for e in db.execute(sql("SELECT ip, MAX(printer) AS p, MAX(seen) AS seen FROM printer_evidence GROUP BY ip")).mappings():
+        if e["ip"] in have_ips or any(r["ip"] == e["ip"] for r in out) or (e["p"] or 0) < 20:
+            continue
+        from .printerscan import stored_evidence
+        m = pid.merge(list(stored_evidence(db, e["ip"]).values()))
+        if m["printer_pct"] < 20:
+            continue
+        out.append({"mac": m.get("mac"), "ip": e["ip"], "vendor": m.get("vendor"), "oui_org": None, "model": m.get("model"),
+                    "switch_name": None, "switch_port": None, "hostname": m.get("name"), "seen": e["seen"],
+                    "why": f"{m['printer_pct']}% printer: " + ", ".join(m.get("sources") or [])})
+    out.sort(key=lambda r: (r.get("vendor") or "", r.get("ip") or "~"))
+    return out[:limit]
+
+
+def evidence(db: Session, ip: str) -> list[dict]:
+    from .printerscan import stored_evidence
+    from . import printerid as pid
+    rows = []
+    for src, e in sorted(stored_evidence(db, ip).items(), key=lambda kv: -(kv[1].get("printer") or 0)):
+        rows.append({"source": src, "label": pid.SOURCE_LABEL.get(src, src), "printer": e.get("printer"),
+                     "detail": e.get("detail"), "seen": e.get("seen"),
+                     **{k: e.get(k) for k in ("vendor", "model", "serial", "mac", "name", "uuid", "location", "queues")}})
+    return rows

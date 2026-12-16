@@ -2523,11 +2523,96 @@ def printers_list(db=Depends(db_session)):
     rows = reports.run_query(db, "v_printers", sort="name", limit=5000)["rows"]
     extra = {r.ip: (r.supplies, r.alerts) for r in db.execute(text(
         "SELECT nd.ip, p.supplies, p.alerts FROM printers p JOIN network_devices nd ON nd.id = p.device_id"))}
+    ident = {r.ip: r.identity for r in db.execute(text(
+        "SELECT nd.ip, p.identity FROM printers p JOIN network_devices nd ON nd.id = p.device_id"))}
     for r in rows:
         sup, al = extra.get(r["ip"], (None, None))
         r["supplies"], r["alerts"] = json.loads(sup or "[]"), json.loads(al or "[]")
+        try:
+            r["identity"] = json.loads(ident.get(r["ip"]) or "{}")
+        except ValueError:
+            r["identity"] = {}
+    from . import printerid, printerscan
+    rows = printers.group_rows(rows)
+    o = printerscan.opts(db)
     return {"rows": rows, "busy": devscan.busy(), "every_min": printers.every_min(db),
-            "low_pct": printers.LOW_PCT, "out_pct": printers.OUT_PCT}
+            "low_pct": printers.LOW_PCT, "out_pct": printers.OUT_PCT, "min_pct": o["min_pct"],
+            "source_labels": printerid.SOURCE_LABEL}
+
+
+@app.get("/api/printers/evidence", dependencies=UI)
+def printers_evidence(ip: str, db=Depends(db_session)):
+    """What each discovery source said about this address (printer_evidence), and the merged identity."""
+    from . import printerid
+    ev = printers.evidence(db, ip)
+    merged = printerid.merge([{**e, "printer": e.get("printer") or 0} for e in ev])
+    return {"evidence": ev, "merged": merged}
+
+
+@app.get("/api/printers/candidates", dependencies=UI)
+def printers_candidates(db=Depends(db_session)):
+    """Probably printers, not on the list yet: printer-maker MACs on switch ports, in ARP tables or DHCP leases."""
+    return {"rows": printers.candidates(db)}
+
+
+@app.get("/api/printers/find", dependencies=UI)
+def printers_find(q: str, db=Depends(db_session)):
+    """Find a printer by MAC (any format, or its first 3 bytes), model (or model family: "m404"), maker, serial,
+    name or IP. Also lists possible printers that match, and where a MAC that isn't a known printer is plugged in."""
+    from . import printerid
+    q = (q or "").strip()
+    if len(q) < 2:
+        raise HTTPException(400, "Type at least 2 characters: a MAC (or its first 6 digits), a model, a maker or a serial.")
+    portmap.ensure_fresh(db)
+    rows = printers.group_rows(reports.run_query(db, "v_printers", sort="name", limit=5000)["rows"])
+    for r in rows:
+        r["oui_org"] = printerid.oui_vendor(r.get("mac"))
+    hits = [r for r in rows if printerid.matches(q, r)]
+    others = [c for c in printers.candidates(db, limit=5000) if printerid.matches(q, {**c, "macs": [c.get("mac")]})]
+    if printerid.looks_like_mac(q) and not hits:
+        h = printerid.mac_hex(q)
+        known = {c["mac"] for c in others}
+        for r in db.execute(text("SELECT mac, ip, dhcp_ip, switch_name, switch_ip, port, hostname, dhcp_name, last_seen FROM port_map")).mappings():
+            if h in printerid.mac_hex(r["mac"]) and r["mac"] not in known and len(others) < 200:
+                org = printerid.oui_vendor(r["mac"])
+                others.append({"mac": r["mac"], "ip": r["ip"] or r["dhcp_ip"], "vendor": printerid.canon_vendor(org), "oui_org": org,
+                               "switch_name": r["switch_name"], "switch_ip": r["switch_ip"], "switch_port": r["port"],
+                               "hostname": r["hostname"] or r["dhcp_name"],
+                               "seen": r["last_seen"], "why": "MAC seen on a switch port"})
+    mac_q = printerid.looks_like_mac(q)
+    return {"printers": hits, "others": others, "as_mac": mac_q,
+            "oui_org": printerid.oui_vendor(printerid.mac_hex(q)[:6] + "000000") if mac_q and len(printerid.mac_hex(q)) >= 6 else None}
+
+
+class PrinterSettingsIn(BaseModel):
+    min_pct: int = 50
+    sources: list[str] = []
+    print_servers: str = ""
+    try_public: bool = True
+
+
+@app.get("/api/printers/settings", dependencies=UI)
+def printers_settings(db=Depends(db_session)):
+    from . import printerid, printerscan
+    o = printerscan.opts(db)
+    return {**o, "sources": sorted(o["sources"]), "print_servers": ", ".join(o["print_servers"]),
+            "all_sources": [{"id": s, "label": printerid.SOURCE_LABEL.get(s, s)} for s in printerscan.ALL_SOURCES]}
+
+
+@app.post("/api/printers/settings")
+def printers_settings_save(body: PrinterSettingsIn, actor=Depends(admin_auth), db=Depends(db_session)):
+    from . import printerscan
+    srcs = [s for s in body.sources if s in printerscan.ALL_SOURCES]
+    if not srcs:
+        raise HTTPException(400, "Tick at least one way to find printers.")
+    set_setting(db, "printers:min_pct", str(max(10, min(100, body.min_pct))))
+    set_setting(db, "printers:sources", ",".join(srcs))
+    set_setting(db, "printers:print_servers", body.print_servers.strip()[:2000])
+    set_setting(db, "printers:try_public", "1" if body.try_public else "0")
+    db.add(AuditLog(actor=actor, action="printers.settings", target="printer discovery",
+                    result=f"min {body.min_pct}%, sources {','.join(srcs)}, print servers {body.print_servers.strip()[:200] or '-'}"))
+    db.commit()
+    return printers_settings(db)
 
 
 class PrinterAddIn(BaseModel):

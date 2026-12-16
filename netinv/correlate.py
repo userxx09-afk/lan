@@ -104,11 +104,11 @@ VIEWS: dict[str, str] = {
                (SELECT pm.vlan FROM port_map pm WHERE pm.mac = x.mac) AS vlan,
                (SELECT s.hostname FROM ip_sightings s WHERE s.mac = x.mac AND s.source LIKE 'dhcp:%' AND s.hostname IS NOT NULL
                  ORDER BY s.last_seen DESC LIMIT 1) AS dhcp_name,
-               status_since, last_polled, poll_error
+               status_since, last_polled, poll_error, confidence, sources, ident, status_source
         FROM (
           SELECT p.name, p.model, p.serial, nd.vendor, p.status, p.status_detail, p.state, p.toner_min_pct, p.toner_low,
                  p.toner_out, p.page_count, p.display, nd.ip, nd.sysname AS hostname, nd.location, p.status_since,
-                 p.updated AS last_polled, nd.poll_error,
+                 p.updated AS last_polled, nd.poll_error, p.confidence, p.sources, p.ident, p.status_source,
                  COALESCE(nd.mac, (SELECT a.mac FROM arp_entries a WHERE a.ip = nd.ip ORDER BY a.last_seen DESC LIMIT 1)) AS mac
           FROM printers p JOIN network_devices nd ON nd.id = p.device_id
         ) x

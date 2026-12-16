@@ -276,6 +276,26 @@ class Printer(Base):
     alerts: Mapped[str | None] = mapped_column(Text)               # JSON list: severity, code, text
     status_since: Mapped[datetime | None] = mapped_column(DateTime)
     updated: Mapped[datetime | None] = mapped_column(DateTime)
+    # 0.49 identification (printerid.py): how sure it's a printer (0-100), which sources said so, each identity field
+    # with its confidence and sources (JSON), and the identity key (serial / UUID / MAC) that dedupes its addresses
+    confidence: Mapped[int | None] = mapped_column(Integer)
+    sources: Mapped[str | None] = mapped_column(Text)
+    identity: Mapped[str | None] = mapped_column(Text)
+    ident: Mapped[str | None] = mapped_column(String(160), index=True)
+    status_source: Mapped[str | None] = mapped_column(String(16))   # snmp / ipp / pjl: where status and toner came from
+
+
+class PrinterEvidence(Base):
+    """What one discovery source said about one address at its last answer (printerprobe.py / printerscan.py):
+    the evidence printerid.merge() combines. Kept so a quick status poll still merges every source's word."""
+    __tablename__ = "printer_evidence"
+    __table_args__ = (UniqueConstraint("ip", "source"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ip: Mapped[str] = mapped_column(String(64), index=True)
+    source: Mapped[str] = mapped_column(String(16))
+    printer: Mapped[int | None] = mapped_column(Integer)          # 0-100: how strongly this says "printer"
+    data: Mapped[str | None] = mapped_column(Text)                # JSON: vendor, model, serial, mac, name, uuid, detail...
+    seen: Mapped[datetime | None] = mapped_column(DateTime, index=True)
 
 
 class SwitchPort(Base):

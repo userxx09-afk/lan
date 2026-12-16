@@ -257,10 +257,16 @@
     <div id="prcallout" class="kpis prcallout"></div>
     <div class="toolbar"><input id="prfilter" placeholder="Filter by name, model, serial, IP or port">
       <button id="prscanall" class="ghost" title="Poll every printer below over SNMP now">Scan printers</button>
-      <form id="pradd" class="inline"><input id="praddip" placeholder="Add printer: IP, range or subnet" autocomplete="off"
-        title="Printers inside an IP range you scan with SNMP show up on their own. Add others here: they are polled from then on.">
-        <button>Add</button></form>
+      <form id="pradd" class="inline"><input id="praddip" placeholder="Find printers at: IP, range or subnet" autocomplete="off"
+        title="Looks for printers by SNMP (v2c and v1), IPP, Bonjour, JetDirect, web page, UPnP, banners and print servers, and keeps every printer it finds. Printers in IP ranges with Printers ticked (Settings > Scan targets) show up on their own.">
+        <button>Find printers</button></form>
+      <form id="prfind" class="inline"><input id="prfindq" placeholder="Look up by MAC, model or maker" autocomplete="off"
+        title="A MAC in any format, or just its first 6 digits (the maker); a model or model family (M404, MX-3071); a maker; a serial">
+        <button class="ghost">Look up</button></form>
+      <button id="prcand" class="ghost" title="Devices whose MAC belongs to a printer maker, or that showed printer signs, but aren't on the list">Possible printers</button>
+      <button id="prsettings" class="ghost admin-only" title="How printers are found and identified">Discovery settings</button>
       <span id="prnote" class="small muted"></span></div>
+    <div id="prfound"></div>
     <div id="prtable"></div>
     <h2>Network devices</h2>
     <div class="toolbar"><button id="ndscanall" title="Poll every network device below over SNMP now">Scan all</button>

@@ -536,6 +536,34 @@ read over SNMP with the saved SNMP credentials). It is polled every 15 minutes b
 now* are on the same panel. The password or key is stored encrypted and never shown again.
 
 
+### Finding and identifying printers (0.49)
+
+0.48 only knew a printer when it answered the Printer-MIB over SNMPv2c with one of the switches' communities. Many
+printers don't: they answer SNMPv1 only (no GETBULK), keep community `public` while the switches use another, are slow
+to wake, or sit outside every IP range with SNMP ticked. Now:
+
+- **SNMP** tries every stored community over v2c, then the same over **v1**, then `public` (v2c and v1, can be turned
+  off), with a longer timeout and smaller bulk replies for printers. A printer is also recognised by its sysObjectID
+  (HP JetDirect, Sharp, Ricoh, Kyocera, Lexmark, Brother, Canon, Xerox, Konica Minolta, Epson, Zebra...) or a
+  printer in HOST-RESOURCES-MIB, not only the Printer-MIB. Looking for printers never walks a switch's MAC table.
+- **More sources**, all read-only: **IPP** (make/model, serial from the IEEE 1284 device ID, UUID, location, state and
+  toner levels, so status and toner work without SNMP), **Bonjour / mDNS / DNS-SD** (_ipp, _ipps, _printer,
+  _pdl-datastream; unicast to each address plus a browse of the server's subnet), **JetDirect 9100** (`@PJL INFO ID` /
+  `INFO STATUS`, never sent to label printers), **HTTP / HTTPS** (page title and Server header), **UPnP / SSDP**
+  (device description), **SSH, Telnet, FTP and SMTP banners**, and **WMI** on Windows print servers you list
+  (queue, share, driver and the printer's address from its TCP/IP port).
+- **Identification.** Every source's answer is evidence. Confidence that an address is a printer combines them
+  (1 - product of the misses: an open 9100 alone is 25%, plus a printer web page about 60%, IPP or the Printer-MIB alone
+  70-85%); addresses from 50% are kept (Discovery settings). Make, model, serial, MAC and name are a weighted vote with
+  maker aliases and model families normalised ("HP LaserJet Pro M404dn" = "LaserJet Pro M404-M405 PCL-6" = M404); each
+  shows its % and which sources said it. The MAC comes from the printer, this server's ARP cache, router ARP tables or
+  DHCP, and its OUI names the maker (bundled IEEE registry). One printer at several addresses (same serial, UUID or
+  MAC) is listed once, with the other addresses.
+- **On the Printers section:** *Find printers* (IP, range or subnet, every source), *Look up* by MAC (any format, or
+  just its first 6 digits for the maker), model or model family, maker or serial, *Possible printers* (MACs registered
+  to printer makers on switch ports, in ARP or DHCP, not yet on the list, with a Check button), a *found by* column, and
+  in each printer *Identification* and *What each source said*. IP-range scan targets have a new **Printers** method.
+
 ### Printers (Network tab, 0.48)
 
 The **Network** tab opens with **Printers**: a row of counts (printers, need attention, error, service needed, toner
