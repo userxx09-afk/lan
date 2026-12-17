@@ -125,7 +125,7 @@ auto_install = false    # true installs new versions without waiting for a click
   (Settings > DameWare is now "your own setting"; the old shared value is the default for anyone who hasn't chosen).
   Scan schedules, credentials, groups and the rest of Settings stay shared.
 - **Admins (0.44):** only admins see the Settings page and can change server-wide settings (sign-in, credentials, scan
-  targets and schedule, exclusions, retention, agents, remote control, HTTPS, Jira, wireless, updates, app catalog rules,
+  targets and schedule, exclusions, retention, agents, remote control, HTTPS, Jira, Intune, wireless, updates, app catalog rules,
   deployment queue). Name them in **Settings > Sign-in > Admins**: admin usernames, an AD group (nested membership counts)
   and/or a NetInventory user group. While none of these are set, everyone who can sign in is an admin, so upgrading changes
   nothing. The local admin account is always an admin (the break-glass file above is the way back in if the list is ever
@@ -535,6 +535,37 @@ controller), **Cisco Meraki** (Dashboard API key, optional organization ID) or a
 read over SNMP with the saved SNMP credentials). It is polled every 15 minutes by default; *Test connection* and *Poll
 now* are on the same panel. The password or key is stored encrypted and never shown again.
 
+
+### Microsoft Intune (Settings > Microsoft Intune, 0.50)
+
+Imports Intune managed devices from Microsoft Graph, read only: compliance state, OS and version, serial number, make and
+model, primary user (UPN, name, e-mail), ownership, enrolment and last sync, encryption, storage, RAM, Wi-Fi/Ethernet MAC,
+IMEI, category, and the apps Intune detected on each device. Each Intune device is linked to a computer by, in order: the
+computer it was linked to before, the same serial number (placeholder serials like "Default string" are ignored), the same
+computer name, or one of its MAC addresses. Blank serial / make / model / RAM on a linked computer are filled in from Intune;
+nothing a scan or the agent found is overwritten. Optionally, company-owned Windows devices that match nothing are added to
+Computers. Devices removed from Intune disappear at the next import.
+
+Shows up as: an **Intune** tab and a compliance line on the computer page (only when it has an Intune device), Computers
+columns *Intune compliance / last sync / primary user / ownership / OS version / encrypted*, report datasets *Intune
+managed devices* and *Apps Intune detected*, the Important alert *Intune: Devices not compliant*, and **Show unmatched** in
+Settings for Intune devices that match no computer (phones, Macs, PCs missing from AD).
+
+Set up the Entra ID app (one time, needs a Global Administrator or Privileged Role Administrator for the consent):
+1. Entra admin center > **App registrations** > **New registration**. Name it `NetInventory Intune (read only)`, "Accounts in
+   this organizational directory only", no redirect URI. Register.
+2. On its **Overview**, copy the **Application (client) ID** and the **Directory (tenant) ID**.
+3. **API permissions** > Add a permission > Microsoft Graph > **Application permissions** > `DeviceManagementManagedDevices.Read.All`.
+   Remove the default delegated `User.Read` if you like. Click **Grant admin consent for <tenant>** and check the status is green.
+4. **Certificates & secrets** > New client secret (for example 12 or 24 months). Copy the secret's **Value** right away (not the
+   Secret ID); it's shown only once. Put a reminder in your calendar to renew it before it expires.
+5. In NetInventory, Settings > Microsoft Intune: paste the tenant ID, client ID and secret value, Save, **Test connection**,
+   then **Import now**. Tick *Import from Intune on a schedule* once it looks right (every 4 hours by default).
+
+The server needs outbound HTTPS to `login.microsoftonline.com` and `graph.microsoft.com`. The secret is stored encrypted like
+the scan credentials and never sent to the browser; settings changes and imports are in the audit log, each import in
+Logs > Runs (`intune`). Apps are re-read only for devices that synced with Intune since the last read, at most 2000 devices
+per import, so the first import of a big tenant catches up over a few runs.
 
 ### Finding and identifying printers (0.49)
 

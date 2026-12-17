@@ -162,6 +162,7 @@
           <button data-atab="devices">Devices</button>
           <button data-atab="wmi">WMI</button>
           <button data-atab="deployments">Deployments<i></i></button>
+          <button data-atab="intune" hidden>Intune<i></i></button>
           <button data-atab="history">History<i></i></button>
           <button data-atab="comments">Comments<i></i></button>
           <button data-atab="jira" class="jira-ui">Jira<i></i></button>
@@ -375,6 +376,26 @@
           <div class="row"><button>Save</button><button type="button" class="ghost" id="jiratest">Test connection</button><button type="button" class="ghost danger" id="jiraclear" hidden>Remove token</button></div>
         </form>
         <div id="jirastate" class="muted"></div>
+      </div>
+      <div class="panel" id="intunepanel">
+        <h3>Microsoft Intune</h3>
+        <p class="muted">Imports Intune managed devices from Microsoft Graph: compliance, OS, serial number, model, primary user, enrolment, storage and the apps Intune detected,
+          and links each one to the computer with the same serial number, name or MAC address. Read only: NetInventory never changes anything in Intune.
+          Use an Entra ID app registration with the <b>DeviceManagementManagedDevices.Read.All</b> application permission (admin consent granted) and a client secret.
+          The secret is encrypted on this server and never shown again.</p>
+        <form id="intuneform" class="lifeform">
+          <label class="check"><input type="checkbox" name="enabled"> Import from Intune on a schedule</label>
+          <label>Directory (tenant) ID <input name="tenant" autocomplete="off" placeholder="GUID, or contoso.onmicrosoft.com"></label>
+          <label>Application (client) ID <input name="client_id" autocomplete="off" placeholder="GUID from the app registration's Overview"></label>
+          <label>Client secret <input name="secret" type="password" autocomplete="new-password" placeholder="the secret's Value; blank = keep the saved one"></label>
+          <label>Import every <span class="row"><input name="every_hours" type="number" min="1" max="168" style="width:6em"> hours</span></label>
+          <label class="check"><input type="checkbox" name="apps"> Also read the apps Intune detected on each device</label>
+          <label class="check"><input type="checkbox" name="fill"> Fill in a computer's blank serial number, make, model and RAM from Intune (never overwrites scan data)</label>
+          <label class="check"><input type="checkbox" name="create"> Add company-owned Windows devices that match no computer to Computers</label>
+          <div class="row"><button>Save</button><button type="button" class="ghost" id="intunetest">Test connection</button><button type="button" class="ghost" id="intuneimport">Import now</button>
+            <button type="button" class="ghost" id="intuneunlinked">Show unmatched</button><button type="button" class="ghost danger" id="intuneclear" hidden>Remove secret</button></div>
+        </form>
+        <div id="intunestate" class="muted"></div>
       </div>
       <div class="panel" id="wlcpanel">
         <h3>Wireless controller (optional)</h3>

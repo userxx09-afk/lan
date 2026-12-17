@@ -28,6 +28,8 @@ DATASETS = {
     "v_domain_controllers": "Domain controllers",
     "v_users": "AD users (one row per user)",
     "v_physical_disks": "Physical disks and health",
+    "v_intune_devices": "Intune managed devices (compliance, primary user, linked computer)",
+    "v_intune_apps": "Apps Intune detected on managed devices",
     "v_changes": "Change history",
     "v_audit": "Audit log (actions taken in NetInventory)",
 }

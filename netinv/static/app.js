@@ -282,9 +282,11 @@ const COL_LABELS = {
   last_user_name: "Last user name", ad_description: "AD description", ad_location: "AD location", online: "Online", agent_version: "Agent version",
   agent_last_seen: "Agent last report", disks_unhealthy: "Unhealthy disks", ip_source: "IP from",
   connection: "Connection", wifi_ssid: "Wi-Fi network", wifi_ap: "Access point", wifi_seen: "Wi-Fi last seen", wifi_signal: "Wi-Fi signal %", wifi_bssid: "BSSID",
+  intune_compliance: "Intune compliance", intune_last_sync: "Intune last sync", intune_user: "Intune primary user",
+  intune_ownership: "Intune ownership", intune_os_version: "Intune OS version", intune_encrypted: "Intune encrypted",
 };
 const HIDDEN_COLS = new Set(["online_checked", "online_changed", "online_via", "agent_note"]);   // shown via the status dot / tooltips
-const BOOL_COLS = new Set(["ad_enabled", "pending_reboot", "av_enabled", "av_up_to_date", "online"]);
+const BOOL_COLS = new Set(["ad_enabled", "pending_reboot", "av_enabled", "av_up_to_date", "online", "intune_encrypted"]);
 const colLabel = (c) => COL_LABELS[c] || c.replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase());
 let GRID_COLS = DEFAULT_COLS.map((c) => [c, colLabel(c)]);
 let gridColsLoaded = null;
@@ -516,7 +518,11 @@ async function openDevice(host) {
     <span class="muted">${esc((v.os || "").replace("Microsoft ", ""))} ${esc(v.os_display_version || "")}</span></div>
     <div class="muted">${live} ${up} · ${esc(v.ip || "no IP")} · ${esc(v.fqdn || "")} ${v.state ? `· <span class="pill ${v.state === "Active" ? "good" : "mute"}">${esc(v.state)}</span>` : ""}
       ${v.online_checked ? `<span class="small">· checked ${agoUtc(v.online_checked)}</span>` : ""}</div>`;
-  renderAssetTab(d, $("#assettabs .active")?.dataset.atab || "summary");
+  const itab = $("#assettabs [data-atab=intune]");
+  itab.hidden = !d.intune;
+  let atab = $("#assettabs .active")?.dataset.atab || "summary";
+  if (atab === "intune" && !d.intune) atab = "summary";
+  renderAssetTab(d, atab);
   $("#assettabs").querySelectorAll("button").forEach((b) => b.onclick = () => renderAssetTab(d, b.dataset.atab));
 }
 const kvRow = (k, v) => (v === null || v === undefined || v === "" ? "" : `<div class="kvr"><span>${k}</span><div>${v}</div></div>`);
@@ -524,7 +530,7 @@ function renderAssetTab(d, tab) {
   $("#assettabs").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.atab === tab));
   const v = d.device, el = $("#assetbody");
   const counts = { software: d.software.length, updates: d.updates.filter((u) => u.status === "pending").length, logons: d.logons.length,
-    history: d.history.length, comments: d.comments.length, location: d.location.length,
+    history: d.history.length, comments: d.comments.length, location: d.location.length, intune: d.intune?.apps?.length || 0,
     deployments: (d.deployments || []).filter((x) => ["queued", "sending", "running"].includes(x.status)).length || (d.deployments || []).length };
   $("#assettabs").querySelectorAll("button").forEach((b) => { const n = counts[b.dataset.atab]; b.querySelector("i") && (b.querySelector("i").textContent = n ? ` ${n}` : ""); });
   if (tab === "summary") {
@@ -556,6 +562,7 @@ function renderAssetTab(d, tab) {
         <h3>Directory</h3>
         ${kvRow("AD enabled", v.ad_enabled === null ? "" : v.ad_enabled ? "Yes" : "No")}${kvRow("AD last logon", fmtDate(v.ad_last_logon))}
         ${kvRow("OU", esc(v.ou))}
+        ${d.intune ? kvRow("Intune", `${intunePill(d.intune.compliance)} <span class="muted small">synced ${agoUtc(d.intune.last_sync) || "never"}${d.intune.user_upn ? ` · ${esc(d.intune.user_upn)}` : ""}</span>`) : ""}
         <h3>Lifecycle</h3>
         ${kvRow("Agent", v.agent_status ? `${agentPill(v)}${v.agent_note && v.agent_status !== "active" ? ` <span class="small">${esc(v.agent_note.split("\n")[0])}</span>` : ""} <span class="muted small">${v.agent_version ? `v${esc(v.agent_version)} · ` : ""}${v.agent_last_seen ? `last report ${agoUtc(v.agent_last_seen)}` : ""}</span>` : `<span class="muted">not installed</span>`)}
         ${kvRow("First seen", fmtDate(v.first_seen))}${kvRow("Last seen", fmtDate(v.last_seen))}${kvRow("Last scan", `${fmtDate(v.inventory_last_collected)} <span class="muted">${ago(v.inventory_last_collected)}</span>`)}
@@ -674,6 +681,8 @@ function renderAssetTab(d, tab) {
     el.innerHTML = `<form id="cform" class="cform"><textarea name="t" rows="3" placeholder="Add a note about this computer"></textarea><button>Add comment</button></form>
       ${d.comments.map((c) => `<div class="comment"><div class="muted">${esc(c.author || "")} · ${esc(c.created)}</div>${esc(c.text)}</div>`).join("") || `<p class="muted">No comments yet.</p>`}`;
     $("#cform").onsubmit = async (e) => { e.preventDefault(); const t = e.target.t.value.trim(); if (t) { await post(`/api/devices/${current}/comments`, { text: t }); openDevice(current); } };
+  } else if (tab === "intune") {
+    intuneTab(el, d.intune);
   } else if (tab === "jira") {
     jiraTab(el, "pc", current);
   } else if (tab === "rc") {
@@ -2647,7 +2656,7 @@ $("#retrun").onclick = async () => {
   try { showRetention(await post("/api/retention/run", {})); toast("Clean-up finished."); } catch (er) { toast(errText(er), true); }
 };
 loaders.settings = async () => {
-  loadUpdate(); loadAuth(); loadExclusions(); loadTls(); loadAgents(); loadRc(); loadJira(); loadWlc(); loadRetention();
+  loadUpdate(); loadAuth(); loadExclusions(); loadTls(); loadAgents(); loadRc(); loadJira(); loadIntune(); loadWlc(); loadRetention();
   const [c, t, s, sa] = await Promise.all([api("/api/credentials"), api("/api/targets"), api("/api/settings"), api("/api/service-account").catch(() => null)]);
   creds = c; appSettings = s; svcAccount = sa; loadCatalog();
   $("#dhcpform")["dhcp:servers"].value = s["dhcp:servers"] || "";
@@ -3452,6 +3461,84 @@ $("#jirapick").onclick = async () => {
 };
 $("#jiraform").project.onchange = (e) => { e.target.value = e.target.value.trim().toUpperCase(); };
 
+
+// ------------------------------------------------------------ Microsoft Intune: computer tab and Settings
+const INTUNE_PILL = { compliant: "good", noncompliant: "bad", error: "bad", conflict: "bad", inGracePeriod: "warn", configManager: "mute", unknown: "mute" };
+const INTUNE_LABEL = { compliant: "compliant", noncompliant: "not compliant", inGracePeriod: "in grace period", configManager: "ConfigMgr", error: "error", conflict: "conflict", unknown: "unknown" };
+const intunePill = (c) => (c ? `<span class="pill ${INTUNE_PILL[c] || "mute"}">${esc(INTUNE_LABEL[c] || c)}</span>` : `<span class="muted">no compliance state</span>`);
+const MATCH_LABEL = { serial: "serial number", name: "computer name", mac: "MAC address", created: "added from Intune" };
+function intuneTab(el, i) {
+  const gb = (x) => (x == null ? "" : `${x} GB`);
+  el.innerHTML = `<div class="summary"><div class="panel"><h3>Intune device</h3>
+      ${kvRow("Name in Intune", esc(i.name))}${kvRow("Compliance", intunePill(i.compliance))}
+      ${kvRow("Last sync", `${fmtDate(utcLocal(i.last_sync))} <span class="muted">${agoUtc(i.last_sync)}</span>`)}
+      ${kvRow("Enrolled", fmtDate(utcLocal(i.enrolled)))}${kvRow("Ownership", esc(i.owner_type))}
+      ${kvRow("Managed by", esc(i.management_agent))}${kvRow("Management state", esc(i.management_state))}
+      ${kvRow("Category", esc(i.category))}${kvRow("Enrollment profile", esc(i.enrollment_profile))}
+      ${kvRow("Linked by", esc(MATCH_LABEL[i.match_method] || i.match_method))}
+      ${kvRow("Entra device ID", `<span class="small">${esc(i.azure_ad_device_id)}</span>`)}${kvRow("Intune device ID", `<span class="small">${esc(i.intune_id)}</span>`)}
+    </div><div class="panel"><h3>Primary user</h3>
+      ${kvRow("User", esc(i.user_name))}${kvRow("UPN", esc(i.user_upn))}${kvRow("E-mail", esc(i.user_email))}
+      <h3>Hardware and OS</h3>
+      ${kvRow("OS", `${esc(i.os || "")} ${esc(i.os_version || "")}`)}${kvRow("Manufacturer", esc(i.manufacturer))}${kvRow("Model", esc(i.model))}
+      ${kvRow("Serial", esc(i.serial))}${kvRow("Memory", gb(i.ram_gb))}
+      ${kvRow("Storage", i.storage_total_gb ? `${gb(i.storage_free_gb)} free of ${gb(i.storage_total_gb)}` : "")}
+      ${kvRow("Encrypted", i.encrypted == null ? "" : i.encrypted ? "Yes" : `<span class="pill bad">No</span>`)}${kvRow("Jailbroken", i.jailbroken && i.jailbroken !== "Unknown" ? esc(i.jailbroken) : "")}
+      ${kvRow("Wi-Fi MAC", esc(i.wifi_mac))}${kvRow("Ethernet MAC", esc(i.ethernet_mac))}${kvRow("IMEI", esc(i.imei))}${kvRow("Phone", esc(i.phone))}
+    </div></div>
+    <h2>Apps Intune detected <span class="muted small">${i.apps.length}</span></h2>
+    <div class="toolbar"><input id="itf" placeholder="Filter apps"></div><div id="itapps"></div>`;
+  table($("#itapps"), i.apps, ["name", "version", "publisher", "size_mb"], { filterEl: $("#itf"), sort: "name", labels: { size_mb: "size (MB)" } });
+}
+let intuneTimer = null;
+async function loadIntune() {
+  let c;
+  try { c = await api("/api/intune/settings"); } catch { return; }
+  const f = $("#intuneform");
+  f.enabled.checked = c.enabled; f.tenant.value = c.tenant || ""; f.client_id.value = c.client_id || ""; f.secret.value = "";
+  f.every_hours.value = c.every_hours || 4; f.apps.checked = c.apps; f.fill.checked = c.fill; f.create.checked = c.create;
+  $("#intuneclear").hidden = !c.secret_set;
+  $("#intuneimport").disabled = c.running;
+  $("#intunestate").innerHTML = kvRow("Status", c.running ? `<span class="pill warn">importing now</span>`
+      : !c.configured ? `<span class="pill mute">not set up</span>` : c.enabled ? `<span class="pill good">on</span> every ${c.every_hours} h` : `<span class="pill mute">off</span> (Import now still works)`)
+    + kvRow("Devices", c.devices ? `${c.devices} from Intune: ${c.linked} linked to computers, ${c.unlinked} not matched` : "")
+    + (c.last_run ? kvRow("Last import", `${fmtDate(utcLocal(c.last_run))} <span class="muted">${agoUtc(c.last_run)}</span><br><span class="${c.last_ok ? "" : "bad"}">${esc(c.last_result || "")}</span>`) : "");
+  clearTimeout(intuneTimer);
+  if (c.running) intuneTimer = setTimeout(loadIntune, 5000);
+}
+const intuneBody = (f) => ({ enabled: f.enabled.checked, tenant: f.tenant.value, client_id: f.client_id.value, secret: f.secret.value || null,
+  every_hours: +f.every_hours.value || 4, apps: f.apps.checked, fill: f.fill.checked, create: f.create.checked });
+$("#intuneform").onsubmit = async (e) => {
+  e.preventDefault();
+  try { await api("/api/intune/settings", { method: "PUT", body: JSON.stringify(intuneBody(e.target)) }); toast("Intune settings saved. Use Test connection to check them."); loadIntune(); }
+  catch (er) { toast(errText(er), true); }
+};
+$("#intunetest").onclick = async () => {
+  try { const r = await post("/api/intune/test", {}); toast(r.output, !r.ok); } catch (er) { toast(errText(er), true); }
+};
+$("#intuneimport").onclick = async () => {
+  try { const r = await post("/api/intune/import", {}); toast(r.started ? "Intune import started. The result shows here when it's done." : "An Intune import is already running."); loadIntune(); }
+  catch (er) { toast(errText(er), true); }
+};
+$("#intuneunlinked").onclick = async () => {
+  let rows;
+  try { rows = await api("/api/intune/devices?linked=0"); } catch (er) { return toast(errText(er), true); }
+  const m = Object.assign(document.createElement("div"), { className: "modal" });
+  m.innerHTML = `<div class="box xwide"><h3>Intune devices that match no computer <span class="muted small">${rows.length}</span></h3>
+    <p class="muted small">No computer here has the same serial number, name or MAC address. Phones, tablets and Macs usually land here. Windows PCs here are missing from AD and the IP scans, or have a different name.</p>
+    <div class="toolbar"><input id="iuf" placeholder="Filter"></div><div id="iut" style="max-height:60vh;overflow:auto"></div>
+    <div class="row"><button type="button" class="ghost">Close</button></div></div>`;
+  document.body.appendChild(m);
+  m.querySelector(".ghost").onclick = () => m.remove();
+  table(m.querySelector("#iut"), rows, ["name", "os", "os_version", "compliance", "serial", "model", "user_upn", "owner_type", "last_sync"],
+    { filterEl: m.querySelector("#iuf"), sort: "name", labels: { user_upn: "primary user", owner_type: "ownership" },
+      cell: { compliance: (v) => intunePill(v), last_sync: (v) => esc(fmtDate(utcLocal(v))) } });
+};
+$("#intuneclear").onclick = async () => {
+  if (!(await confirmBox("Remove the saved Intune client secret? Imports stop until a new one is saved. Devices already imported stay."))) return;
+  try { await api("/api/intune/settings", { method: "PUT", body: JSON.stringify({ ...intuneBody($("#intuneform")), secret: null, clear_secret: true }) }); loadIntune(); }
+  catch (er) { toast(errText(er), true); }
+};
 
 // ------------------------------------------------------------ Settings: wireless controller
 const wlcFields = () => {

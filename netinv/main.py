@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import bindparam, select, text
 
-from . import __version__, actions, alerts, auth, catalog, exclusions, exports, fixes, groups, jira, jobs, library, logs, devscan, oneshot, portmap, printers, reports, retention, scanning, updater, wireless
+from . import __version__, actions, alerts, auth, catalog, exclusions, exports, fixes, groups, intune, jira, jobs, library, logs, devscan, oneshot, portmap, printers, reports, retention, scanning, updater, wireless
 from .config import settings
 from .correlate import MAC_OWNER_HOST, MAC_OWNER_VIA, create_views
 from datetime import datetime, timedelta
@@ -557,6 +557,7 @@ def device(hostname: str, db=Depends(db_session)):
             "fixes_running": fixes.running(h),
             "deployments": [_dep_out(x) for x in db.scalars(select(Deployment).where(Deployment.hostname == h)
                                                                .order_by(Deployment.created.desc()).limit(200))],
+            "intune": intune.for_device(db, dev.id),
             "location": location, "wifi": wireless.history(db, h, macs), "nics": [{"mac": n.mac, "ip": n.ip, "description": n.description} for n in dev.nics],
             "groups": sorted(g.name for g in db.scalars(select(DeviceGroup).where(DeviceGroup.device_id == dev.id))),
             "rule_groups": sorted(g.name for g in db.scalars(select(DeviceGroup).where(DeviceGroup.device_id == dev.id,
@@ -2075,6 +2076,66 @@ def wlc_poll(actor=Depends(ui_auth), db=Depends(db_session)):
         return {"ok": True, "output": wireless.poll(db)}
     except Exception as exc:
         return {"ok": False, "output": str(exc)}
+
+
+class IntuneSettingsIn(BaseModel):
+    enabled: bool = False
+    tenant: str | None = None
+    client_id: str | None = None
+    secret: str | None = None
+    clear_secret: bool = False
+    every_hours: int = 4
+    apps: bool = True
+    fill: bool = True
+    create: bool = False
+
+
+@app.get("/api/intune/settings")
+def intune_settings(actor=Depends(admin_auth), db=Depends(db_session)):
+    return intune.config(db)
+
+
+@app.put("/api/intune/settings")
+def put_intune_settings(body: IntuneSettingsIn, actor=Depends(admin_auth), db=Depends(db_session)):
+    try:
+        intune.save(db, body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    c = intune.config(db)
+    db.add(AuditLog(actor=actor, action="intune.settings", target="Microsoft Intune",
+                    result=f"enabled={c['enabled']} tenant={c['tenant']} client={c['client_id']} every={c['every_hours']}h "
+                           f"apps={c['apps']} fill={c['fill']} create={c['create']} "
+                           f"secret={'changed' if body.secret else 'cleared' if body.clear_secret else 'kept'}"))
+    db.commit()
+    return c
+
+
+@app.post("/api/intune/test")
+def intune_test(actor=Depends(admin_auth), db=Depends(db_session)):
+    try:
+        return {"ok": True, "output": intune.test(db)}
+    except intune.IntuneError as exc:
+        return {"ok": False, "output": str(exc)}
+
+
+@app.post("/api/intune/import")
+def intune_import(actor=Depends(admin_auth), db=Depends(db_session)):
+    if not intune.configured(db):
+        raise HTTPException(400, "Save the tenant ID, application (client) ID and client secret first.")
+    started = intune.start(actor)
+    db.add(AuditLog(actor=actor, action="intune.import", target="Microsoft Intune", result="started" if started else "already running"))
+    db.commit()
+    return {"started": started}
+
+
+@app.get("/api/intune/devices")
+def intune_devices(linked: str = "", actor=Depends(admin_auth), db=Depends(db_session)):
+    from .db import IntuneDevice
+    q = select(IntuneDevice).order_by(IntuneDevice.name)
+    if linked in ("0", "1"):
+        q = q.where(IntuneDevice.device_id.is_(None) if linked == "0" else IntuneDevice.device_id.is_not(None))
+    hosts = dict(db.execute(select(Device.id, Device.hostname)).all())
+    return [{**intune.row_out(r), "hostname": hosts.get(r.device_id)} for r in db.scalars(q.limit(5000))]
 
 
 @app.get("/api/jira/settings", dependencies=UI)

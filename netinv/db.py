@@ -182,6 +182,58 @@ class UpdateItem(Base):
     device: Mapped[Device] = relationship(back_populates="updates")
 
 
+# --------------------------------------------------------------------------- Microsoft Intune (intune.py)
+class IntuneDevice(Base):
+    """One Intune managed device, read from Microsoft Graph. device_id links it to a computer when one matches."""
+    __tablename__ = "intune_devices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    intune_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"), index=True)
+    match_method: Mapped[str | None] = mapped_column(String(16))     # serial | name | mac | created
+    name: Mapped[str | None] = mapped_column(String(255))
+    azure_ad_device_id: Mapped[str | None] = mapped_column(String(64))
+    serial: Mapped[str | None] = mapped_column(String(128), index=True)
+    manufacturer: Mapped[str | None] = mapped_column(String(128))
+    model: Mapped[str | None] = mapped_column(String(128))
+    os: Mapped[str | None] = mapped_column(String(64))
+    os_version: Mapped[str | None] = mapped_column(String(64))
+    compliance: Mapped[str | None] = mapped_column(String(32))       # compliant | noncompliant | inGracePeriod | ...
+    management_state: Mapped[str | None] = mapped_column(String(32))
+    management_agent: Mapped[str | None] = mapped_column(String(64))
+    owner_type: Mapped[str | None] = mapped_column(String(16))       # company | personal
+    enrolled: Mapped[datetime | None] = mapped_column(DateTime)
+    last_sync: Mapped[datetime | None] = mapped_column(DateTime)
+    user_upn: Mapped[str | None] = mapped_column(String(255))
+    user_name: Mapped[str | None] = mapped_column(String(255))
+    user_email: Mapped[str | None] = mapped_column(String(255))
+    encrypted: Mapped[bool | None] = mapped_column(Boolean)
+    jailbroken: Mapped[str | None] = mapped_column(String(16))
+    storage_total_gb: Mapped[float | None] = mapped_column(Float)
+    storage_free_gb: Mapped[float | None] = mapped_column(Float)
+    ram_gb: Mapped[float | None] = mapped_column(Float)
+    wifi_mac: Mapped[str | None] = mapped_column(String(17))
+    ethernet_mac: Mapped[str | None] = mapped_column(String(17))
+    imei: Mapped[str | None] = mapped_column(String(32))
+    phone: Mapped[str | None] = mapped_column(String(32))
+    category: Mapped[str | None] = mapped_column(String(128))
+    enrollment_profile: Mapped[str | None] = mapped_column(String(255))
+    apps_for_sync: Mapped[datetime | None] = mapped_column(DateTime)  # last_sync the app list was read at
+    seen: Mapped[datetime | None] = mapped_column(DateTime)           # last import that listed it
+    apps: Mapped[list[IntuneApp]] = relationship(back_populates="intune_device", cascade="all, delete-orphan")
+
+
+class IntuneApp(Base):
+    """Apps Intune detected on a managed device (managedDevice/detectedApps)."""
+    __tablename__ = "intune_apps"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    intune_device_id: Mapped[int] = mapped_column(ForeignKey("intune_devices.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    version: Mapped[str | None] = mapped_column(String(128))
+    publisher: Mapped[str | None] = mapped_column(String(255))
+    size_mb: Mapped[float | None] = mapped_column(Float)
+    intune_device: Mapped[IntuneDevice] = relationship(back_populates="apps")
+
+
 # --------------------------------------------------------------------------- AD / logons
 class DomainController(Base):
     __tablename__ = "domain_controllers"

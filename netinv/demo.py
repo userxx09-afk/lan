@@ -83,6 +83,33 @@ def _demo_printers(db, access, now) -> None:
             nd.printer.updated = nd.last_polled = now - timedelta(hours=5)
 
 
+def _demo_intune(db, now) -> None:
+    """A few Intune managed devices: PCs linked by serial / name, plus phones that match no computer."""
+    from .db import Device, IntuneApp, IntuneDevice
+    pcs = list(db.scalars(select(Device).order_by(Device.hostname).limit(8)))
+    states = ["compliant", "compliant", "noncompliant", "compliant", "inGracePeriod", "compliant", "compliant", "noncompliant"]
+    for k, d in enumerate(pcs):
+        user = USERS[k % len(USERS)]
+        row = IntuneDevice(intune_id=f"demo-{k:04d}-0000-0000-0000-000000000000", device_id=d.id,
+                           match_method="serial" if d.serial else "name", name=d.hostname, serial=d.serial,
+                           manufacturer=d.manufacturer, model=d.model, os="Windows", os_version="10.0.22631.4602",
+                           compliance=states[k], management_state="managed", management_agent="mdm", owner_type="company",
+                           enrolled=now - timedelta(days=200 + k), last_sync=now - timedelta(hours=k * 5),
+                           user_upn=f"{user}@corp.example.com", user_name=user.title(), user_email=f"{user}@corp.example.com",
+                           encrypted=k != 2, jailbroken="Unknown", storage_total_gb=476.3, storage_free_gb=120.5 + k,
+                           ram_gb=16.0, seen=now, apps_for_sync=now - timedelta(hours=k * 5))
+        row.apps = [IntuneApp(name=n, version=v, publisher=p) for n, v, p in (
+            ("Microsoft 365 Apps for enterprise - en-us", "16.0.17928.20156", "Microsoft Corporation"),
+            ("Google Chrome", "131.0.6778.140", "Google LLC"), ("Company Portal", "11.2.1002.0", "Microsoft Corporation"))]
+        db.add(row)
+    for k, (os_, model) in enumerate((("iOS", "iPhone 15"), ("Android", "Pixel 8"))):
+        db.add(IntuneDevice(intune_id=f"demo-phone-{k}", name=f"{USERS[k]}'s {model}", os=os_, os_version="18.1" if k == 0 else "15",
+                            model=model, manufacturer="Apple" if k == 0 else "Google", compliance="compliant" if k == 0 else "noncompliant",
+                            owner_type="company", management_agent="mdm", management_state="managed",
+                            last_sync=now - timedelta(hours=3), enrolled=now - timedelta(days=90),
+                            user_upn=f"{USERS[k]}@corp.example.com", user_name=USERS[k].title(), encrypted=True, seen=now))
+
+
 def seed(db) -> str:
     random.seed(7)
     now = utcnow()
@@ -305,6 +332,7 @@ def seed(db) -> str:
     # DC kerberos events (IP only) to show IP -> PC resolution
     add_logons(db, [LogonIn(time=now - timedelta(minutes=k * 7), username=random.choice(USERS),
                             ip=f"10.10.0.{random.randint(21, 60)}", logon_type=0, source="dc:DC01") for k in range(60)])
+    _demo_intune(db, now)
     for name, msg in (("ad", "42 computers, 3 domain controllers"), ("snmp", "4 devices polled"),
                       ("pcs", "39/42 PCs collected"), ("dc_logons", "60 logon events from 3 DCs")):
         db.add(CollectorRun(collector=name, started=now, finished=now, ok=True, message=msg + " (demo data)"))

@@ -186,7 +186,14 @@ VIEWS: dict[str, str] = {
                (SELECT MAX(a.version) FROM agents a WHERE a.hostname = d.hostname AND a.status = 'active') AS agent_version,
                (SELECT MIN(k.free_gb) FROM disks k WHERE k.device_id = d.id) AS min_disk_free_gb,
                (SELECT COUNT(*) FROM physical_disks p WHERE p.device_id = d.id
-                  AND (p.health NOT IN ('Healthy', 'OK', '0', '') OR p.predict_failure = TRUE)) AS disks_unhealthy
+                  AND (p.health NOT IN ('Healthy', 'OK', '0', '') OR p.predict_failure = TRUE)) AS disks_unhealthy,
+               -- Microsoft Intune (intune.py): the managed device linked to this PC, newest sync first
+               (SELECT i.compliance FROM intune_devices i WHERE i.device_id = d.id ORDER BY i.last_sync DESC LIMIT 1) AS intune_compliance,
+               (SELECT i.last_sync FROM intune_devices i WHERE i.device_id = d.id ORDER BY i.last_sync DESC LIMIT 1) AS intune_last_sync,
+               (SELECT i.user_upn FROM intune_devices i WHERE i.device_id = d.id ORDER BY i.last_sync DESC LIMIT 1) AS intune_user,
+               (SELECT i.owner_type FROM intune_devices i WHERE i.device_id = d.id ORDER BY i.last_sync DESC LIMIT 1) AS intune_ownership,
+               (SELECT i.os_version FROM intune_devices i WHERE i.device_id = d.id ORDER BY i.last_sync DESC LIMIT 1) AS intune_os_version,
+               (SELECT i.encrypted FROM intune_devices i WHERE i.device_id = d.id ORDER BY i.last_sync DESC LIMIT 1) AS intune_encrypted
         FROM devices d
     """,
 }
@@ -203,6 +210,20 @@ VIEWS["v_users"] = """
            (SELECT COUNT(DISTINCT l.hostname) FROM logon_events l WHERE l.username = u.username) AS computer_count,
            (SELECT STRING_AGG_(g.name) FROM user_groups g WHERE g.user_id = u.id) AS groups
     FROM ad_users u
+"""
+
+VIEWS["v_intune_devices"] = """
+    SELECT i.name, d.hostname, i.match_method, i.compliance, i.os, i.os_version, i.serial, i.manufacturer, i.model,
+           i.user_upn, i.user_name, i.user_email, i.owner_type, i.management_state, i.management_agent, i.enrolled,
+           i.last_sync, i.encrypted, i.jailbroken, i.storage_total_gb, i.storage_free_gb, i.ram_gb, i.wifi_mac,
+           i.ethernet_mac, i.imei, i.phone, i.category, i.enrollment_profile, i.azure_ad_device_id, i.intune_id,
+           (SELECT COUNT(*) FROM intune_apps a WHERE a.intune_device_id = i.id) AS app_count, i.seen AS imported
+    FROM intune_devices i LEFT JOIN devices d ON d.id = i.device_id
+"""
+
+VIEWS["v_intune_apps"] = """
+    SELECT a.name, a.version, a.publisher, a.size_mb, i.name AS device_name, d.hostname, i.os, i.user_upn, i.last_sync
+    FROM intune_apps a JOIN intune_devices i ON i.id = a.intune_device_id LEFT JOIN devices d ON d.id = i.device_id
 """
 
 VIEWS["v_physical_disks"] = """
@@ -274,7 +295,7 @@ PORT_MAP_COLS = ["mac", "switch_name", "switch_ip", "port", "port_alias", "vlan"
 
 VIEW_ORDER = ["v_mac_owner", "v_port_map", "v_user_devices", "v_disks", "v_software", "v_updates", "v_logons",
               "v_switch_ports", "v_network_devices", "v_printers", "v_domain_controllers", "v_devices", "v_changes",
-              "v_users", "v_physical_disks", "v_audit"]
+              "v_users", "v_physical_disks", "v_audit", "v_intune_devices", "v_intune_apps"]
 
 
 def dialect_sql(sql: str, dialect: str) -> str:

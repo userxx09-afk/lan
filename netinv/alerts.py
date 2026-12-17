@@ -122,6 +122,9 @@ RULES: list[tuple[str, str, str, callable]] = [
                    .replace(DEV_COLS, DEV_COLS + ", last_patch_installed"), d=_days(_cfg("patch_age_days", 35)))),
     ("pending_updates", IMPORTANT, "Updates: Pending Windows updates",
      lambda db: _q(db, _active("pending_updates > 0").replace(DEV_COLS, DEV_COLS + ", pending_updates"))),
+    ("intune_noncompliant", IMPORTANT, "Intune: Devices not compliant",
+     lambda db: _q(db, "SELECT name, hostname, compliance, os, os_version, user_upn, last_sync FROM v_intune_devices "
+                       "WHERE compliance IN ('noncompliant', 'error', 'conflict', 'inGracePeriod') ORDER BY name")),
     ("outdated_sw", IMPORTANT, "Software: Outdated or end-of-life installs", outdated_software),
     ("catalog_outdated", INFO, "Software: Apps behind the latest version (winget catalog)",
      lambda db: _q(db, "SELECT name, catalog_id, MAX(latest_version) AS latest_version, COUNT(DISTINCT hostname) AS computers "
