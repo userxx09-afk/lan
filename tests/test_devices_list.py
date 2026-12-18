@@ -126,7 +126,12 @@ with TestClient(m.app) as c:
     assert nw and {r["device_type"] for r in nw.values()} <= {"printer", "network"} and any(r["device_type"] == "printer" for r in nw.values())
     assert all(r["stale"] == "No" for r in src("computer").values())
 
-    # filters the page uses: type, hide stale, presets limited to computers
+    # filters the page uses: type, hide stale, presets limited to computers. MACs seen on the network (macdevices.py,
+    # tested in test_mac_devices.py) are left out of these counts.
+    from netinv.db import MacDevice
+    with SessionLocal() as db:
+        db.query(MacDevice).delete()
+        db.commit()
     phones = q(c, [{"field": "device_type", "op": "eq", "value": "phone"}, {"field": "stale", "op": "eq", "value": "No"}])
     assert {r["source_ref"] for r in phones["rows"]} == {"i-iphone", "i-droid", "e-phone"}, phones
     assert q(c, [{"field": "source", "op": "eq", "value": "computer"}])["total"] == n_pcs
