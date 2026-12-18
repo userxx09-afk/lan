@@ -1,4 +1,4 @@
-"""A device's web console on its details page (0.53): finding it (redirects, meta refresh, frames), reading status /
+"""A device's web console on its details page (0.54): finding it (redirects, meta refresh, frames), reading status /
 model / supplies from it, whether it may be framed, and that only addresses seen on the network are asked.
 Run: python tests/test_web_console.py (DATABASE_URL set, demo loaded)."""
 import asyncio, logging, sys, threading

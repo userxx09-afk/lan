@@ -536,7 +536,7 @@ read over SNMP with the saved SNMP credentials). It is polled every 15 minutes b
 now* are on the same panel. The password or key is stored encrypted and never shown again.
 
 
-### A device's web console on its details page (0.53)
+### A device's web console on its details page (0.54)
 
 Printer, Other-device (MAC lookup) and network-device details show the device's own web page: NetInventory asks
 `http://IP/` and `https://IP/` (self-signed certificates are fine), follows redirects, meta refreshes and frames (Canon
