@@ -139,6 +139,31 @@ with TestClient(m.app) as c:
     assert types["phone"] == 3 and types["tablet"] == 3 and types["computer"] >= n_pcs and "printer" in types, types
     assert {t["type"]: t["count"] for t in c.get("/api/device-types?stale=1").json()}["phone"] == 4
 
+    # the list pages in two steps (keys first, then the page's columns): same rows, same order as the plain view
+    from netinv import reports
+    F = ["hostname", "device_type", "os", "last_user", "ip", "mac", "last_seen", "agent_status", "source", "source_ref", "stale"]
+    with SessionLocal() as db:
+        for spec in ({"sort": "hostname"}, {"sort": "last_user", "desc": True}, {"sort": "last_seen"}, {"sort": None},
+                     {"sort": "hostname", "filters": [{"field": "device_type", "op": "eq", "value": "tablet"}]},
+                     {"sort": "os", "filters": [{"field": "last_user", "op": "not_empty"}, {"field": "stale", "op": "eq", "value": "No"}]}):
+            filters = spec.get("filters", [])
+            got = []
+            for off in range(0, 400, 7):          # odd page size: rows must not repeat or go missing across pages
+                r = reports.run_query(db, "v_all_devices", F, filters=filters, sort=spec["sort"], desc=spec.get("desc", False),
+                                      limit=7, offset=off, count=True)
+                got += r["rows"]
+                if len(r["rows"]) < 7:
+                    break
+            assert r["total"] == len(got) and len({(x["source"], x["source_ref"]) for x in got}) == len(got), spec
+            where = reports.run_query(db, "v_all_devices", ["source_ref"], filters=filters, limit=100000)   # filters only
+            assert {x["source_ref"] for x in got} == {x["source_ref"] for x in where["rows"]}, spec
+            order = (f'ORDER BY "{spec["sort"]}" {"DESC" if spec.get("desc") else "ASC"} NULLS LAST, ' if spec["sort"] else "ORDER BY ") + "source, source_ref"
+            plain = [dict(x._mapping) for x in db.execute(m.text(f'SELECT {", ".join(F)} FROM v_all_devices {order}'))]
+            keep = {(x["source"], x["source_ref"]) for x in got}
+            plain = [x for x in plain if (x["source"], x["source_ref"]) in keep]
+            norm = lambda rows: [tuple(str(v)[:19] if v is not None else None for v in (x[c] for c in F)) for x in rows]   # noqa: E731
+            assert norm(got) == norm(plain), (spec, norm(got)[:3], norm(plain)[:3])
+
     # pages for the non-computer rows
     d = c.get("/api/intune/device/i-unl").json()
     assert d["name"] == "Kiosk iPad" and d["apps"] == [] and [x["join"] for x in d["entra"]] == ["Registered"], d

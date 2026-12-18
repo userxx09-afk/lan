@@ -278,8 +278,9 @@ def list_domains(db=Depends(db_session)):
 @app.get("/api/device-types", dependencies=UI)
 def device_types(stale: bool = False, db=Depends(db_session)):
     """How many of each kind of device the Devices list has, for its Type filter."""
-    rows = db.execute(text("SELECT device_type, COUNT(*) FROM v_all_devices" + ("" if stale else " WHERE stale = 'No'")
-                           + " GROUP BY device_type")).all()
+    from .correlate import all_devices_query
+    rows = db.execute(text(f"SELECT device_type, COUNT(*) FROM {all_devices_query(db, ['device_type', 'stale'])}"
+                           + ("" if stale else " WHERE stale = 'No'") + " GROUP BY device_type")).all()
     return [{"type": t, "count": n} for t, n in rows if t]
 
 
