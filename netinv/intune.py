@@ -32,7 +32,7 @@ from datetime import datetime
 
 from sqlalchemy import select
 
-from .db import CollectorRun, Device, DeviceNic, IntuneApp, IntuneDevice, get_setting, norm_host, norm_mac, set_setting, utcnow
+from .db import CollectorRun, Device, DeviceNic, EntraDevice, IntuneApp, IntuneDevice, get_setting, norm_host, norm_mac, set_setting, utcnow
 from .secrets import decrypt, encrypt
 
 log = logging.getLogger(__name__)
@@ -40,6 +40,10 @@ log = logging.getLogger(__name__)
 LOGIN = "https://login.microsoftonline.com"
 GRAPH = "https://graph.microsoft.com"
 PERMISSION = "DeviceManagementManagedDevices.Read.All"
+ENTRA_PERMISSION = "Device.Read.All"
+ENTRA_SELECT = ("id,deviceId,displayName,operatingSystem,operatingSystemVersion,trustType,isManaged,isCompliant,accountEnabled,"
+                "manufacturer,model,profileType,approximateLastSignInDateTime,registrationDateTime")
+STALE_DAYS = 90                   # an Entra device that hasn't signed in for this long counts as stale
 TIMEOUT = 60
 APPS_PER_RUN = 2000
 GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -77,7 +81,10 @@ def config(db) -> dict:
             "configured": configured(db), "running": _busy.locked(),
             "last_run": get_setting(db, "intune:last_run"), "last_ok": get_setting(db, "intune:last_ok") == "1",
             "last_result": get_setting(db, "intune:last_result"),
-            "devices": total, "linked": linked, "unlinked": total - linked, "permission": PERMISSION}
+            "devices": total, "linked": linked, "unlinked": total - linked, "permission": PERMISSION,
+            "entra": get_setting(db, "intune:entra", "1") == "1", "entra_permission": ENTRA_PERMISSION,
+            "entra_devices": db.scalar(select(func.count()).select_from(EntraDevice)) or 0,
+            "entra_linked": db.scalar(select(func.count()).select_from(EntraDevice).where(EntraDevice.device_id.is_not(None))) or 0}
 
 
 def _every(db) -> int:
@@ -123,6 +130,7 @@ def save(db, body: dict) -> None:
     set_setting(db, "intune:apps", "1" if body.get("apps", True) else "0")
     set_setting(db, "intune:fill", "1" if body.get("fill", True) else "0")
     set_setting(db, "intune:create", "1" if body.get("create") else "0")
+    set_setting(db, "intune:entra", "1" if body.get("entra", True) else "0")
     if body.get("clear_secret"):
         set_setting(db, "intune:secret", None)
         _token.clear()
@@ -243,12 +251,25 @@ def test(db) -> str:
     _token_for(db)
     d = _graph(db, "/v1.0/deviceManagement/managedDevices?$select=id,deviceName&$top=1")
     first = (d.get("value") or [{}])[0].get("deviceName")
-    return ("Signed in to Microsoft Graph and read Intune managed devices" +
-            (f" (first one: {first})." if first else ", but Intune returned none yet."))
+    out = ("Signed in to Microsoft Graph and read Intune managed devices" +
+           (f" (first one: {first})." if first else ", but Intune returned none yet."))
+    if get_setting(db, "intune:entra", "1") == "1":
+        try:
+            _graph(db, "/v1.0/devices?$select=id&$top=1")
+            out += " Entra ID devices can be read too."
+        except IntuneError:
+            out += (f" Entra ID devices can't be read: add the {ENTRA_PERMISSION} application permission and grant admin consent,"
+                    " or turn off the Entra ID option.")
+    return out
 
 
 def list_devices(db) -> list[dict]:
     return list(_pages(db, f"/v1.0/deviceManagement/managedDevices?$select={SELECT}"))
+
+
+def list_entra_devices(db) -> list[dict]:
+    """Every Entra ID device object (joined, hybrid joined, registered). Needs Device.Read.All."""
+    return list(_pages(db, f"/v1.0/devices?$select={ENTRA_SELECT}&$top=999"))
 
 
 _apps_api = {"v": "v1.0"}
@@ -484,6 +505,15 @@ def _import(db, log_change) -> str:
             removed += 1
     db.commit()
 
+    entra_msg = None
+    if get_setting(db, "intune:entra", "1") == "1":
+        try:
+            entra_msg = import_entra(db, now)
+        except IntuneError as e:
+            db.rollback()
+            entra_msg = ("Entra ID devices not read: " + str(e).replace(f"Give it the {PERMISSION}", f"Give it the {ENTRA_PERMISSION}")
+                         .replace("Intune devices", "Entra ID devices"))
+
     apps_read, apps_left, apps_err = 0, 0, None
     if want_apps:
         todo = sorted((r for r in rows.values() if r.last_sync and r.apps_for_sync != r.last_sync),
@@ -518,7 +548,7 @@ def _import(db, log_change) -> str:
     linked = sum(how.values())
     parts = [f"{len(seen_ids)} Intune devices: {linked} linked to computers"]
     label = {"serial": "serial number", "name": "name", "mac": "MAC address"}
-    detail = ", ".join(f"{n} by {label.get(k, k)}" if k != "created" else f"{n} added to Computers" for k, n in how.items() if n)
+    detail = ", ".join(f"{n} by {label.get(k, k)}" if k != "created" else f"{n} added to the computers" for k, n in how.items() if n)
     if detail:
         parts[0] += f" ({detail})"
     parts.append(f"{unmatched} not matched")
@@ -530,9 +560,65 @@ def _import(db, log_change) -> str:
         parts.append(f"apps read for {apps_read} device{'s' if apps_read != 1 else ''}"
                      + (f", {apps_left} left for the next run" if apps_left else ""))
     msg = ", ".join(parts) + "."
+    if entra_msg:
+        msg += " " + entra_msg
     if apps_err:
         msg += f" Reading apps stopped: {apps_err}"
     return msg
+
+
+def apply_entra(row: EntraDevice, d: dict, now) -> None:
+    row.entra_device_id = _s(d.get("deviceId"), 64)
+    row.name = _s(d.get("displayName"), 255)
+    row.os = _s(d.get("operatingSystem"), 64)
+    row.os_version = _s(d.get("operatingSystemVersion"), 64)
+    row.trust_type = _s(d.get("trustType"), 32)
+    row.managed = d.get("isManaged") if isinstance(d.get("isManaged"), bool) else None
+    row.compliant = d.get("isCompliant") if isinstance(d.get("isCompliant"), bool) else None
+    row.enabled = d.get("accountEnabled") if isinstance(d.get("accountEnabled"), bool) else None
+    row.manufacturer = _s(d.get("manufacturer"), 128)
+    row.model = _s(d.get("model"), 128)
+    row.profile_type = _s(d.get("profileType"), 32)
+    row.last_sign_in = _dt(d.get("approximateLastSignInDateTime"))
+    row.registered = _dt(d.get("registrationDateTime"))
+    row.seen = now
+
+
+def import_entra(db, now) -> str:
+    """Read every Entra ID device and link it to a computer: through the Intune record with the same Entra device ID
+    when that one is linked, else by computer name (hybrid-joined PCs are named like their AD computer account).
+    Devices no longer in Entra ID are removed. Returns one sentence for the import summary."""
+    listed = list_entra_devices(db)
+    rows = {r.object_id: r for r in db.scalars(select(EntraDevice))}
+    via_intune = {i.azure_ad_device_id.lower(): i.device_id for i in db.scalars(
+        select(IntuneDevice).where(IntuneDevice.device_id.is_not(None), IntuneDevice.azure_ad_device_id.is_not(None)))}
+    by_name = {h.upper(): did for did, h in db.execute(select(Device.id, Device.hostname))}
+    seen, linked, stale = set(), 0, 0
+    for d in listed:
+        oid = _s(d.get("id"), 64)
+        if not oid or oid in seen:
+            continue
+        seen.add(oid)
+        row = rows.get(oid)
+        if row is None:
+            row = rows[oid] = EntraDevice(object_id=oid)
+            db.add(row)
+        apply_entra(row, d, now)
+        did, how = via_intune.get((row.entra_device_id or "").lower()), "intune"
+        if did is None:
+            did, how = by_name.get(norm_host(row.name) or ""), "name"
+        row.device_id, row.match_method = (did, how) if did else (None, None)
+        linked += did is not None
+        if not row.last_sign_in or (now - row.last_sign_in).days >= STALE_DAYS:
+            stale += 1
+        if len(seen) % 2000 == 0:
+            db.flush()
+    gone = [r for oid, r in rows.items() if oid not in seen]
+    for r in gone:
+        db.delete(r)
+    db.commit()
+    return (f"Entra ID: {len(seen)} devices, {linked} linked to computers, {stale} stale (no sign-in for {STALE_DAYS} days)"
+            + (f", {len(gone)} no longer in Entra ID removed" if gone else "") + ".")
 
 
 def tick() -> None:
@@ -577,6 +663,19 @@ FIELDS = ["name", "compliance", "os", "os_version", "serial", "manufacturer", "m
           "owner_type", "management_state", "management_agent", "enrolled", "last_sync", "encrypted", "jailbroken",
           "storage_total_gb", "storage_free_gb", "ram_gb", "wifi_mac", "ethernet_mac", "imei", "phone", "category",
           "enrollment_profile", "azure_ad_device_id", "match_method", "intune_id"]
+
+
+ENTRA_FIELDS = ["name", "os", "os_version", "trust_type", "managed", "compliant", "enabled", "manufacturer", "model",
+                "profile_type", "last_sign_in", "registered", "entra_device_id", "object_id", "match_method"]
+
+
+def entra_out(row: EntraDevice) -> dict:
+    out = {f: getattr(row, f) for f in ENTRA_FIELDS}
+    for k, v in out.items():
+        if isinstance(v, datetime):
+            out[k] = v.isoformat(sep=" ", timespec="seconds")
+    out["join"] = {"AzureAd": "Entra joined", "ServerAd": "Hybrid joined", "Workplace": "Registered"}.get(row.trust_type, row.trust_type)
+    return out
 
 
 def row_out(row: IntuneDevice) -> dict:

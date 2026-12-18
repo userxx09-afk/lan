@@ -53,6 +53,8 @@ def fake_open(req):
         half = len(STATE["devices"]) // 2       # two pages, to follow @odata.nextLink
         return Resp(json.dumps({"value": STATE["devices"][:half],
                                 "@odata.nextLink": "https://graph.microsoft.com/v1.0/deviceManagement/managedDevices?$skiptoken=2"}).encode())
+    if path == "/v1.0/devices":         # Entra ID devices (none in this test: see test_devices_list.py)
+        return Resp(json.dumps({"value": []}).encode())
     if path.endswith("/detectedApps"):
         iid = path.split("/")[-2]
         return Resp(json.dumps({"value": STATE["apps"].get(iid, [])}).encode())
@@ -201,7 +203,7 @@ with TestClient(m.app) as c:
     calls.clear()
     with SessionLocal() as db:
         msg = intune.import_devices(db, "test")
-    assert "1 no longer in Intune removed" in msg and "1 added to Computers" in msg and "apps read for 1 device" in msg, msg
+    assert "1 no longer in Intune removed" in msg and "1 added to the computers" in msg and "apps read for 1 device" in msg, msg
     assert sum("/detectedApps" in u for _, u, _a in calls) == 1
     with SessionLocal() as db:
         new = db.scalar(select(Device).where(Device.hostname == "NEWPC-001"))

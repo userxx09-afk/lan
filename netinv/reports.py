@@ -16,6 +16,7 @@ from .db import utcnow
 
 DATASETS = {
     "v_devices": "Computers (one row per PC)",
+    "v_all_devices": "All devices: computers, phones and tablets from Intune / Entra ID, printers, network gear",
     "v_port_map": "Switch port map (where each MAC is plugged in)",
     "v_user_devices": "Users and the devices they logged on to",
     "v_logons": "Raw logon events",
