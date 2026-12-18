@@ -68,6 +68,20 @@ Step 'Installing packages into the bundled Python'
 & "$py\python.exe" -m pip install --no-index --find-links $wheels -r $req --no-warn-script-location --disable-pip-version-check | Out-Host
 if ($LASTEXITCODE) { throw 'pip install failed' }
 
+# IEEE MAC registry (MA-L, MA-M, MA-S, IAB) bundled for MAC -> maker lookups (netinv/macvendor.py). Best effort:
+# without it the server uses netaddr's copy until it downloads the lists itself.
+Step 'IEEE MAC registry'
+$oui = Join-Path $Here '..\netinv\data\ieee-oui'
+New-Item -ItemType Directory -Force -Path $oui | Out-Null
+@{ 'oui.csv' = 'oui/oui.csv'; 'mam.csv' = 'oui28/mam.csv'; 'oui36.csv' = 'oui36/oui36.csv'; 'iab.csv' = 'iab/iab.csv' }.GetEnumerator() | ForEach-Object {
+    $f = $_
+    try {
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) NetInventory build' `
+            -Uri "https://standards-oui.ieee.org/$($f.Value)" -OutFile (Join-Path $oui $f.Key)
+        Write-Host "  $($f.Key): $((Get-Item (Join-Path $oui $f.Key)).Length) bytes"
+    } catch { Write-Warning "IEEE $($f.Key) not downloaded: $($_.Exception.Message)" }
+}
+
 # Smoke test: the app must import and create its tables/views in SQLite with the bundled Python.
 Step 'Smoke test'
 $tmpdb = Join-Path $env:TEMP "netinv-build-$PID.db"

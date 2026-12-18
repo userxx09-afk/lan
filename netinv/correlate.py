@@ -357,6 +357,15 @@ _ALL_SOURCES = {
         "asset_location": "nd.location",
         "device_type": "CASE WHEN nd.kind = 'printer' THEN 'printer' ELSE 'network' END", "source": "'network'",
         "source_ref": "nd.ip", "stale": "'No'"}),
+    # every other MAC on the network (macdevices.py): maker from the IEEE registry, likely type; not our computers,
+    # not network devices / printers (listed above) and not Intune / Entra devices with that MAC
+    "mac": ("mac_devices md", "(md.matched_computer IS NULL OR md.matched_computer = FALSE) "
+            "AND NOT EXISTS (SELECT 1 FROM network_devices nd WHERE nd.mac = md.mac OR nd.ip = md.ip) "
+            "AND NOT EXISTS (SELECT 1 FROM intune_devices i WHERE i.wifi_mac = md.mac OR i.ethernet_mac = md.mac)", {
+        "hostname": "COALESCE(md.hostname, md.ip, md.mac)", "ip": "md.ip", "ip_source": "'mac'", "mac": "md.mac",
+        "manufacturer": "md.maker", "last_seen": "md.last_seen", "first_seen": "md.first_seen",
+        "device_type": "COALESCE(md.device_type, 'other')", "source": "'mac'", "source_ref": "md.mac",
+        "stale": "CASE WHEN md.last_seen IS NULL OR md.last_seen < STALE_CUTOFF_ THEN 'Yes' ELSE 'No' END"}),
 }
 
 

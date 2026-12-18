@@ -536,6 +536,30 @@ read over SNMP with the saved SNMP credentials). It is polled every 15 minutes b
 now* are on the same panel. The password or key is stored encrypted and never shown again.
 
 
+### Device makers and types by MAC address (Network > Other devices, 0.52)
+
+Every MAC address NetInventory sees (switch MAC tables, router ARP tables, DHCP leases, the wireless controller, network
+devices) is looked up in the **IEEE MAC registry**, the authority that assigns every MAC prefix to its maker: no vendor
+publishes a more complete list of its own. All four IEEE lists are used, longest prefix first: MA-S (36-bit), MA-M (28-bit),
+IAB and MA-L (24-bit, the classic "OUI"), so small makers inside shared blocks get their own name. The server downloads them
+from `standards-oui.ieee.org` every 30 days (Settings > MAC maker settings, or *Update the IEEE registry now*); the installer
+bundles a copy when its build could reach the IEEE; otherwise netaddr's bundled MA-L list is used.
+
+Each device then gets a likely **type** (computer, server, VM, phone, tablet, desk/VoIP phone, printer, network gear, camera,
+medical device, AV, UPS, IoT) with a % and the reasons, from, strongest first: being one of the computers, on the Printers
+list or answering SNMP as a network device; the switch port's LLDP/CDP neighbour (IP phone, AP); Intune's device type; the
+name the device asked DHCP for when it is a maker's default (HP printers `NPIxxxxxx` / `HPxxxxxx`, Brother `BRN...`, Ricoh
+`RNP...`, Xerox `XRX...`, Cisco phones `SEP<MAC>`, `iPhone`, `DESKTOP-...`); what the maker sells (Sharp, Lexmark, Ricoh,
+Kyocera, Konica Minolta, Xerox, Brother: printers; Polycom, Yealink, Spectralink, Vocera: phones; Axis, Hikvision: cameras;
+GE Healthcare, Philips, Baxter, BD/CareFusion, Welch Allyn: medical...). HP and Apple sell several kinds, so their MACs alone
+only give a weak guess. Randomised (locally administered) MACs are phones/tablets using a private Wi-Fi address.
+
+**Likely printers are checked on their own**: every hour, addresses whose type is printer (printer makers' MACs, HP MACs that
+aren't one of the PCs, printer default names) that aren't printers yet get a *Find printers* check (SNMP v2c/v1/public, IPP,
+Bonjour, JetDirect, web page...), at most 256 at a time and each at most once a week. What it found is shown in the *printer
+check* column. Turn it off under *MAC maker settings*. The `mac_devices` table holds one row per MAC (type, maker, %, why,
+switch port, IP, name, whether it belongs to a computer) for the Devices list and reports.
+
 ### Microsoft Intune (Settings > Microsoft Intune, 0.50)
 
 Imports Intune managed devices from Microsoft Graph, read only: compliance state, OS and version, serial number, make and

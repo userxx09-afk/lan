@@ -454,6 +454,19 @@ def candidates(db: Session, limit: int = 500) -> list[dict]:
     for r in db.execute(sql("SELECT mac, ip, hostname, MAX(last_seen) AS seen FROM ip_sightings WHERE mac IS NOT NULL "
                             "AND source LIKE 'dhcp:%' GROUP BY mac, ip, hostname")).mappings():
         add(r["mac"], r["ip"], hostname=r["hostname"], seen=r["seen"])
+    # likely printers by maker + hostname + not one of our PCs (macdevices.py): HP printers, NPIxxxxxx names...
+    try:
+        for r in db.execute(sql("SELECT mac, ip, maker, oui_org, hostname, switch_name, switch_ip, switch_port, last_seen, "
+                                "type_pct, why, probe_result FROM mac_devices WHERE device_type = 'printer' "
+                                "AND (matched_computer IS NULL OR matched_computer = :f)"), {"f": False}).mappings():
+            if r["mac"] in seen or r["mac"] in have_macs or (r["ip"] and r["ip"] in have_ips) or (r["type_pct"] or 0) < 25:
+                continue
+            seen[r["mac"]] = {"mac": r["mac"], "ip": r["ip"], "vendor": r["maker"], "oui_org": r["oui_org"],
+                              "switch_name": r["switch_name"], "switch_ip": r["switch_ip"], "switch_port": r["switch_port"],
+                              "hostname": r["hostname"], "seen": r["last_seen"],
+                              "why": f"{r['type_pct']}% printer: {r['why']}" + (f" (last check: {r['probe_result']})" if r["probe_result"] else "")}
+    except Exception:
+        db.rollback()
     out = list(seen.values())
     # addresses a printer search saw printer hints at (an open 9100, a printer web page...) but didn't keep
     for e in db.execute(sql("SELECT ip, MAX(printer) AS p, MAX(seen) AS seen FROM printer_evidence GROUP BY ip")).mappings():

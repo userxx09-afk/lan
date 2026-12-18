@@ -313,6 +313,11 @@ def scheduler_loop(stop: threading.Event) -> None:
                 threading.Thread(target=run_scan_job, args=(jid,), daemon=True).start()
             _wlc_tick()
             _printer_tick()
+            try:
+                from . import macdevices
+                macdevices.tick()       # MAC makers / device types, and checking likely printers
+            except Exception:
+                log.exception("mac devices")
             from . import intune
             intune.tick()
         except Exception:
