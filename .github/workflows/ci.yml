@@ -72,6 +72,7 @@ jobs:
           timeout -s ABRT 300 python tests/test_intune.py
           timeout -s ABRT 300 python tests/test_devices_list.py
           timeout -s ABRT 300 python tests/test_mac_devices.py
+          timeout -s ABRT 300 python tests/test_web_console.py
       - name: JavaScript syntax
         run: node --check netinv/static/app.js && node --check netinv/static/rc.js
       - uses: actions/setup-go@v5

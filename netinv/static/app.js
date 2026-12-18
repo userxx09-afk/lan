@@ -35,7 +35,7 @@ function table(el, rows, cols, opts = {}) {
     el.querySelectorAll("[data-host]").forEach((a) => a.onclick = () => openDevice(a.dataset.host));
     el.querySelectorAll("[data-user]").forEach((a) => a.onclick = () => openUser(a.dataset.user));
     if (opts.rowClick) el.querySelectorAll("tr[data-ri]").forEach((tr) => tr.onclick = (e) => {
-      if (!e.target.closest("[data-host],[data-user],[data-swport],[data-ndscan]")) opts.rowClick(data[+tr.dataset.ri]);
+      if (!e.target.closest("[data-host],[data-user],[data-swport],[data-ndscan],[data-webc]")) opts.rowClick(data[+tr.dataset.ri]);
     });
   };
   // debounced: re-rendering a few thousand rows on every keystroke makes typing lag
@@ -507,8 +507,8 @@ async function openOtherDevice(src, ref) {
           ${kvRow("Printer check", esc(r.probe_result ? `${r.probe_result} (${fmtDate(r.probed)})` : ""))}
           ${kvRow("First seen", esc(fmtDate(r.first_seen)))}${kvRow("Last seen", esc(fmtDate(r.last_seen)))}
         </div></div>
-        ${r.ip ? `<p><button class="ghost small" id="odprcheck">Look for a printer at ${esc(r.ip)}</button></p>` : ""}`);
-      if (r.ip) $("#odprcheck").onclick = () => prFindAt(r.ip);
+        ${r.ip ? `<p><button class="ghost small" id="odprcheck">Look for a printer at ${esc(r.ip)}</button></p><h3>Web console</h3><div id="odweb"></div>` : ""}`);
+      if (r.ip) { $("#odprcheck").onclick = () => prFindAt(r.ip); webConsole($("#odweb"), r.ip); }
     } else if (src === "network") {
       const pr = await post("/api/query", { dataset: "v_printers", filters: [{ field: "ip", op: "eq", value: ref }], limit: 1 });
       if (pr.rows.length) return openPrinter(pr.rows[0]);
@@ -2486,7 +2486,8 @@ function openPrinter(r) {
     <div id="prident"></div>
     <h3>What each source said</h3><div id="prev"><p class="muted">Loading…</p></div>
     <p id="prscanbox"><span data-ndcell="${esc(r.ip)}">${ndScanCell(r.ip)}</span>
-      <button class="ghost small" id="prrefind" title="Look at this address again with every source (IPP, Bonjour, JetDirect, web page, UPnP, banners, print servers)">Identify again</button></p>`);
+      <button class="ghost small" id="prrefind" title="Look at this address again with every source (IPP, Bonjour, JetDirect, web page, UPnP, banners, print servers)">Identify again</button></p>
+    <h3>Web console</h3><div id="prweb"></div>`);
   const F = { vendor: "Make", model: "Model", serial: "Serial number", mac: "MAC address", name: "Name", uuid: "UUID", location: "Location" };
   const idr = Object.entries(F).filter(([k]) => (r.identity || {})[k]).map(([k, l]) => ({ field: l, ...(r.identity[k]) }));
   if (idr.length) table($("#prident"), idr, ["field", "value", "pct", "sources", "others"], {
@@ -2501,6 +2502,7 @@ function openPrinter(r) {
       cell: { printer: (v) => (v ? `${v}%` : `<span class="muted">no</span>`), detail: (v) => `<span class="small">${esc(v || "")}</span>` } });
   }).catch((x) => { $("#prev").innerHTML = `<p class="muted">${esc(errText(x))}</p>`; });
   $("#prrefind").onclick = () => prFindAt(r.ip);
+  webConsole($("#prweb"), r.ip);
   table($("#prsup"), r.supplies || [], ["name", "kind", "level_bar", "flag"], {
     labels: { level_bar: "left" },
     cell: { level_bar: (v, s) => `<div class="toner">${tonerRow({ ...s, name: s.name })}</div>`,
@@ -2509,6 +2511,42 @@ function openPrinter(r) {
   if (al.length) table($("#pralerts"), al, ["severity", "code", "text"], { cell: { severity: (v) => esc(sev[v] || v) } });
   else $("#pralerts").innerHTML = `<p class="muted">None.</p>`;
   $("#prscanbox").onclick = (e) => { const b = e.target.closest("[data-ndscan]"); if (b) ndScanStart([b.dataset.ndscan]); };
+}
+// ------------------------------------------------------------ a device's own web console (webconsole.py)
+// Reads the device's web page through the server (status, model, supply levels), and shows the page itself inside the
+// details pane when the device allows framing and the browser can load it (an https NetInventory can't frame an http page).
+async function webConsole(el, ip, fresh = false) {
+  if (!el || !ip) return;
+  el.innerHTML = `<p class="muted small">Looking for a web console at ${esc(ip)}…</p>`;
+  let w;
+  try { w = await api(`/api/webconsole?ip=${encodeURIComponent(ip)}${fresh ? "&fresh=1" : ""}`); } catch (x) { el.innerHTML = `<p class="muted small">${esc(errText(x))}</p>`; return; }
+  if (!w.found) { el.innerHTML = `<p class="muted small">${esc(w.message)}</p>`; return; }
+  const mixed = location.protocol === "https:" && w.scheme === "http";
+  const canEmbed = w.embed && !mixed;
+  const why = !w.embed ? "The device doesn't allow its page to be shown inside another site, so open it in a new tab."
+    : mixed ? "NetInventory is on HTTPS and the device's page is plain HTTP, which browsers won't show inside an HTTPS page: open it in a new tab." : "";
+  const sup = (w.supplies || []).map((x) => `<div class="small">${esc(x.name)} <b>${x.pct}%</b></div>`).join("");
+  el.innerHTML = `<div class="summary"><div class="panel">
+      ${kvRow("Page", `<a class="link" href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.url)}</a>${w.other_url ? ` <span class="small muted">(also <a class="link" href="${esc(w.other_url)}" target="_blank" rel="noopener">${esc(w.other_url.split(":")[0].toUpperCase())}</a>)</span>` : ""}`)}
+      ${kvRow("Title", esc(w.title))}${kvRow("Status shown", (w.status || []).map((x) => `<span class="pill ${/ready|idle|online|printing|sleep|sav/i.test(x) ? "good" : "warn"}">${esc(x)}</span>`).join(" "))}
+      ${kvRow("Make", esc(w.vendor))}${kvRow("Model", esc(w.model))}${kvRow("Serial number", w.serial ? `<code>${esc(w.serial)}</code>` : "")}
+      ${kvRow("Supplies", sup)}${kvRow("Web server", esc(w.server))}
+      ${kvRow("Sign-in", w.login ? "Some pages ask for the device's admin password" : "")}
+    </div></div>
+    <p class="row"><a class="btn" href="${esc(w.url)}" target="_blank" rel="noopener">Open in a new tab</a>
+      ${canEmbed ? `<button class="ghost small" data-wcwide>Wider</button>` : ""}
+      <button class="ghost small" data-wcfresh>Read again</button>
+      <span class="small muted">${esc(why)}</span></p>
+    ${canEmbed ? `<iframe class="webconsole" src="${esc(w.url)}" title="Web console of ${esc(ip)}" referrerpolicy="no-referrer"
+        sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-downloads"></iframe>` : ""}
+    ${!canEmbed && w.summary ? `<details><summary class="small">What the page says</summary><pre class="small wcsummary">${esc(w.summary)}</pre></details>` : ""}`;
+  el.querySelector("[data-wcfresh]").onclick = () => webConsole(el, ip, true);
+  const wide = el.querySelector("[data-wcwide]");
+  if (wide) wide.onclick = () => { const d = document.querySelector(".drawer-inner"); d.classList.toggle("wide"); wide.textContent = d.classList.contains("wide") ? "Narrower" : "Wider"; };
+}
+function openWebConsole(ip, name) {
+  drawer(`<h2>${esc(name || ip)} <span class="pill mute">web console</span></h2><div id="wconly"></div>`);
+  webConsole($("#wconly"), ip);
 }
 // ------------------------------------------------------------ other devices: every MAC, its maker and likely type
 const mdView = { rows: [], only: "", types: {} };
@@ -2604,7 +2642,11 @@ loaders.network = async () => {
   loadMacDevices();
   new Set(Object.values(ndScan.busy)).forEach(ndScanPoll);     // scans started earlier or by someone else
   $("#ndscanall").onclick = () => ndScanStart(null);
-  $("#ndtable").onclick = (e) => { const b = e.target.closest("[data-ndscan]"); if (b) { e.stopPropagation(); ndScanStart([b.dataset.ndscan]); } };
+  $("#ndtable").onclick = (e) => {
+    const w = e.target.closest("[data-webc]");
+    if (w) { e.stopPropagation(); openWebConsole(w.dataset.webc, w.dataset.webn); return; }
+    const b = e.target.closest("[data-ndscan]"); if (b) { e.stopPropagation(); ndScanStart([b.dataset.ndscan]); }
+  };
   // Switch ports load for one switch at a time: picked in the drop-down or clicked under Network devices.
   const sel = $("#spswitch");
   const keep = sel.value;
@@ -2649,12 +2691,13 @@ loaders.network = async () => {
   sel.onchange = showPorts;
   $("#pmfind").onsubmit = (e) => { e.preventDefault(); findOnPorts($("#pmq").value); };
   $("#pmtable").onclick = (e) => { const a = e.target.closest("[data-pick]"); if (a) { e.stopPropagation(); pickSwitch(a.dataset.pick); } };
-  table($("#ndtable"), nd.rows, ["sysname", "ip", "vendor", "location", "port_count", "mac_count", "uptime_s", "last_polled", "scan", "poll_note", "poll_error"],
+  table($("#ndtable"), nd.rows, ["sysname", "ip", "vendor", "location", "port_count", "mac_count", "uptime_s", "last_polled", "scan", "web", "poll_note", "poll_error"],
     { rowTitle: "Show this switch's ports", rowClick: (r) => pickSwitch(r.ip),
-      cell: { scan: (v, r) => `<span data-ndcell="${esc(r.ip)}" class="nowrap">${ndScanCell(r.ip)}</span>`, uptime_s: (v) => (v ? `${Math.floor(v / 86400)} days` : ""),
+      cell: { web: (v, r) => `<button class="ghost small" data-webc="${esc(r.ip)}" data-webn="${esc(r.sysname || r.ip)}" title="The device's own web page">Web console</button>`,
+        scan: (v, r) => `<span data-ndcell="${esc(r.ip)}" class="nowrap">${ndScanCell(r.ip)}</span>`, uptime_s: (v) => (v ? `${Math.floor(v / 86400)} days` : ""),
         mac_count: (v, r) => (v ? esc(v) : r.last_polled ? `<span class="pill bad" title="No MAC addresses learned from this switch: see the MAC table note">0</span>` : ""),
         poll_note: (v) => `<span class="small">${esc(v)}</span>`, sysname: (v, r) => `<a class="link">${esc(v || r.ip)}</a>` },
-      labels: { uptime_s: "uptime", port_count: "ports", mac_count: "MACs", scan: "", poll_note: "MAC table (last scan)" } });
+      labels: { uptime_s: "uptime", port_count: "ports", mac_count: "MACs", scan: "", web: "", poll_note: "MAC table (last scan)" } });
   ndScanRender();
   showPorts();
 };
@@ -3332,7 +3375,7 @@ $("#search").onsubmit = async (e) => {
   table($("#sd"), r.devices, null, { cell: { hostname: hostLink, last_user: userLink } });
   table($("#su"), r.users, ["username", "hostname", "last_logon", "logon_count"], { cell: { username: userLink, hostname: hostLink } });
 };
-function drawer(html) { $("#detail").innerHTML = html; $("#drawer").hidden = false; }
+function drawer(html) { $("#detail").innerHTML = html; $(".drawer-inner").classList.remove("wide"); $("#drawer").hidden = false; }
 $("#close").onclick = () => ($("#drawer").hidden = true);
 // opening a computer or another switch port from inside the drawer: close the drawer first so the page shows
 $("#detail").addEventListener("click", (e) => { if (e.target.closest("[data-host],[data-user]")) $("#drawer").hidden = true; }, true);

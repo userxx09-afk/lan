@@ -208,6 +208,7 @@ _MODEL_IN_TEXT = [
     re.compile(r"\b(Lexmark\s+[A-Z]{1,3}\d{3,4}\w*)", re.I),
     re.compile(r"\b((?:ZT|ZD|GK|GX|ZM|ZQ)\d{3}\w*)", re.I),
     re.compile(r"\b((?:WF|ET|EcoTank)-?[A-Z]?\d{3,5}\w*)", re.I),
+    re.compile(r"\b((?:PIXMA|MAXIFY|imagePROGRAF)\s+[A-Z]{0,3}\d{2,5}\w*)", re.I),
 ]
 
 
