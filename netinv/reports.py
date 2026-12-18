@@ -65,11 +65,12 @@ def run_query(db: Session, dataset: str, fields: list[str] | None = None, filter
     types = column_types(db, dataset)
     cols = list(types)
     fields = [f for f in (fields or cols) if f in cols] or cols
-    where, params = [], {}
+    where, params, used = [], {}, set()
     for i, f in enumerate(filters or []):
         col, op = f.get("field"), f.get("op", "eq")
         if col not in cols or op not in OPS:
             raise ValueError(f"bad filter {f}")
+        used.add(col)
         if op in ("empty", "not_empty"):
             where.append(f'"{col}" {OPS[op]}')
             continue
@@ -96,6 +97,8 @@ def run_query(db: Session, dataset: str, fields: list[str] | None = None, filter
             params[f"p{i}"] = (_as_bool(val) if "BOOL" in t else
                                val if any(k in t for k in ("CHAR", "TEXT", "STRING")) else _coerce(val))
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    if dataset == "v_all_devices":
+        return _all_devices(db, fields, used, where_sql, params, sort if sort in cols else None, desc, limit, offset, count)
     sql = "SELECT " + ", ".join(f'"{c}"' for c in fields) + f" FROM {dataset}" + where_sql
     if sort in cols:
         sql += f' ORDER BY "{sort}" {"DESC" if desc else "ASC"} NULLS LAST'
@@ -103,6 +106,40 @@ def run_query(db: Session, dataset: str, fields: list[str] | None = None, filter
     out = {"columns": fields, "rows": _rows(db.execute(text(sql), params))}
     if count:
         out["total"] = db.execute(text(f"SELECT COUNT(*) FROM {dataset}" + where_sql), params).scalar()
+    return out
+
+
+KEY_CHUNK = 500
+
+
+def _all_devices(db: Session, fields, used, where_sql, params, sort, desc, limit, offset, count) -> dict:
+    """The Devices list (v_all_devices) in two steps, because PostgreSQL computes every column of every UNION ALL
+    branch for every row (each computer's last user, IP, switch port, agent... about 40 subqueries) even when only a
+    page of 100 is shown: 1. find the page's rows with only the columns the filters and sort need; 2. read all the asked
+    for columns of just those rows (the key filter reaches each branch, so a computer is looked up by its name)."""
+    from .correlate import all_devices_query
+    keys = ["source", "source_ref"]
+    need = sorted(set(used) | ({sort} if sort else set()) | set(keys))
+    src = all_devices_query(db, need)
+    order = (f' ORDER BY "{sort}" {"DESC" if desc else "ASC"} NULLS LAST, ' if sort else " ORDER BY ") + '"source", "source_ref"'
+    lim = max(1, min(int(limit), 100000))
+    page = db.execute(text(f'SELECT "source", "source_ref" FROM {src}{where_sql}{order} LIMIT {lim} OFFSET {max(0, int(offset))}'),
+                      params).all()
+    out_cols = list(dict.fromkeys(list(fields) + keys))
+    detail = all_devices_query(db, out_cols)
+    found: dict[tuple, dict] = {}
+    refs = sorted({r[1] for r in page if r[1] is not None})
+    for i in range(0, len(refs), KEY_CHUNK):
+        chunk = refs[i:i + KEY_CHUNK]
+        names = {f"k{j}": v for j, v in enumerate(chunk)}
+        sql = (f'SELECT {", ".join(chr(34) + c + chr(34) for c in out_cols)} FROM {detail} '
+               f'WHERE "source_ref" IN ({", ".join(":" + n for n in names)})')
+        for row in _rows(db.execute(text(sql), names)):
+            found.setdefault((row["source"], row["source_ref"]), row)
+    rows = [{c: r[c] for c in fields} for r in (found.get(tuple(k)) for k in page) if r is not None]
+    out = {"columns": list(fields), "rows": rows}
+    if count:
+        out["total"] = db.execute(text(f"SELECT COUNT(*) FROM {src}{where_sql}"), params).scalar()
     return out
 
 

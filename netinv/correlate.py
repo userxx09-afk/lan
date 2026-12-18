@@ -369,7 +369,10 @@ _ALL_SOURCES = {
 }
 
 
-def all_devices_sql(device_cols: list[str]) -> str:
+def all_devices_sql(device_cols: list[str], only: list[str] | None = None) -> str:
+    """The UNION behind v_all_devices. device_cols = v_devices' columns. With only, just those output columns: PostgreSQL
+    computes every column of every UNION ALL branch for every row, even ones the outer query never reads, so the Devices
+    list builds this with the few columns it needs (see all_devices_query) instead of reading the whole view."""
     computer = {"device_type": "CASE WHEN v.role = 'Server' THEN 'server' ELSE 'computer' END", "source": "'computer'",
                 "source_ref": "v.hostname",
                 "entra_join": "(SELECT " + _JOIN.format(t="e.trust_type") + " FROM entra_devices e JOIN devices d2 ON d2.id = e.device_id "
@@ -377,12 +380,25 @@ def all_devices_sql(device_cols: list[str]) -> str:
                 "entra_last_sign_in": "(SELECT MAX(e.last_sign_in) FROM entra_devices e JOIN devices d2 ON d2.id = e.device_id "
                                       "WHERE d2.hostname = v.hostname)",
                 "stale": "'No'"}
-    parts = ["SELECT " + ", ".join([f"v.{c}" for c in device_cols] + [f"{computer[c]} AS {c}" for c in ALL_DEVICE_EXTRA])
-             + " FROM v_devices v"]
-    for frm, where, cols in _ALL_SOURCES.values():
-        parts.append("SELECT " + ", ".join(f"{cols.get(c, 'NULL')} AS {c}" for c in device_cols + ALL_DEVICE_EXTRA)
-                     + f" FROM {frm} WHERE {where}")
+    cols = [c for c in device_cols + ALL_DEVICE_EXTRA if only is None or c in only]
+    parts = ["SELECT " + ", ".join(f"v.{c}" if c in device_cols else f"{computer[c]} AS {c}" for c in cols) + " FROM v_devices v"]
+    for frm, where, src in _ALL_SOURCES.values():
+        parts.append("SELECT " + ", ".join(f"{src.get(c, 'NULL')} AS {c}" for c in cols) + f" FROM {frm} WHERE {where}")
     return "\n    UNION ALL\n    ".join(parts)
+
+
+_device_cols: list[str] = []
+
+
+def device_cols(db: Session) -> list[str]:
+    if not _device_cols:
+        _device_cols.extend(db.execute(text("SELECT * FROM v_devices WHERE 1 = 0")).keys())
+    return _device_cols
+
+
+def all_devices_query(db: Session, only: list[str]) -> str:
+    """A FROM-able subquery of v_all_devices with only these columns, in this database's SQL dialect."""
+    return "(" + dialect_sql(all_devices_sql(device_cols(db), only), db.get_bind().dialect.name) + ") ad"
 
 
 def create_views(db: Session) -> None:
@@ -392,8 +408,8 @@ def create_views(db: Session) -> None:
         db.execute(text(f"DROP VIEW IF EXISTS {name}" + (" CASCADE" if dialect == "postgresql" else "")))
     for name in VIEW_ORDER:
         db.execute(text(f"CREATE VIEW {name} AS {dialect_sql(VIEWS[name], dialect)}"))
-    cols = list(db.execute(text("SELECT * FROM v_devices WHERE 1 = 0")).keys())
-    db.execute(text(f"CREATE VIEW v_all_devices AS {dialect_sql(all_devices_sql(cols), dialect)}"))
+    _device_cols.clear()
+    db.execute(text(f"CREATE VIEW v_all_devices AS {dialect_sql(all_devices_sql(device_cols(db)), dialect)}"))
     db.commit()
     from . import portmap
     portmap.refresh(db)
