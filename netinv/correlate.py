@@ -300,6 +300,8 @@ VIEW_ORDER = ["v_mac_owner", "v_port_map", "v_user_devices", "v_disks", "v_softw
 
 def dialect_sql(sql: str, dialect: str) -> str:
     """The views are written once; this fills in the few spots where SQLite and PostgreSQL differ."""
+    sql = sql.replace("STALE_CUTOFF_", f"datetime('now', '-{STALE_DAYS} days')" if dialect == "sqlite"
+                      else f"(NOW() AT TIME ZONE 'UTC' - INTERVAL '{STALE_DAYS} days')")
     if dialect == "sqlite":
         sql = re.sub(r"STRING_AGG_\(([\w.]+)\)", r"GROUP_CONCAT(\1, ', ')", sql)
         return (sql.replace("= FALSE", "= 0").replace("AS NUMERIC", "AS REAL").replace("GREATEST_(", "MAX(")
@@ -309,12 +311,80 @@ def dialect_sql(sql: str, dialect: str) -> str:
             .replace("'1900-01-01'", "TIMESTAMP '1900-01-01'"))
 
 
+# ----------------------------------------------------------------- v_all_devices: the Devices list
+# Every device in one list: the computers (all of v_devices), Intune devices that match no computer (mostly phones and
+# tablets), Entra ID devices that match no computer and no Intune record, and the printers and other gear on the
+# Network tab. Built from v_devices' own column list, so a new v_devices column shows up here too; the other sources
+# fill the columns they have and leave the rest blank. device_type uses the same keys as devtype.py.
+STALE_DAYS = 90
+_MOBILE_TYPE = """CASE
+      WHEN LOWER(COALESCE({os}, '')) LIKE '%server%' THEN 'server'
+      WHEN LOWER(COALESCE({os}, '')) LIKE 'ipados%' OR LOWER(COALESCE({model}, '')) LIKE '%ipad%' THEN 'tablet'
+      WHEN LOWER(COALESCE({os}, '')) LIKE 'ios%' OR LOWER(COALESCE({model}, '')) LIKE '%iphone%' THEN 'phone'
+      WHEN LOWER(COALESCE({os}, '')) LIKE 'android%' THEN
+           CASE WHEN LOWER(COALESCE({model}, '')) LIKE '%tab%' OR LOWER(COALESCE({model}, '')) LIKE '%pad%' THEN 'tablet' ELSE 'phone' END
+      WHEN LOWER(COALESCE({os}, '')) LIKE 'windows%' OR LOWER(COALESCE({os}, '')) LIKE 'mac%'
+        OR LOWER(COALESCE({os}, '')) LIKE 'linux%' OR LOWER(COALESCE({os}, '')) LIKE 'chrome%' THEN 'computer'
+      ELSE 'other' END"""
+_JOIN = "CASE {t} WHEN 'AzureAd' THEN 'Entra joined' WHEN 'ServerAd' THEN 'Hybrid joined' WHEN 'Workplace' THEN 'Registered' ELSE {t} END"
+ALL_DEVICE_EXTRA = ["device_type", "source", "source_ref", "entra_join", "entra_last_sign_in", "stale"]
+_ALL_SOURCES = {
+    "intune": ("intune_devices i", "i.device_id IS NULL", {
+        "hostname": "COALESCE(i.name, i.serial, i.intune_id)", "os": "i.os", "os_display_version": "i.os_version",
+        "manufacturer": "i.manufacturer", "model": "i.model", "serial": "i.serial", "ram_gb": "i.ram_gb",
+        "last_user": "(SELECT u.username FROM ad_users u WHERE LOWER(u.upn) = LOWER(i.user_upn) LIMIT 1)",
+        "last_user_name": "i.user_name", "mac": "COALESCE(i.wifi_mac, i.ethernet_mac)", "last_seen": "i.last_sync",
+        "first_seen": "i.enrolled", "intune_compliance": "i.compliance", "intune_last_sync": "i.last_sync",
+        "intune_user": "i.user_upn", "intune_ownership": "i.owner_type", "intune_os_version": "i.os_version",
+        "intune_encrypted": "i.encrypted",
+        "device_type": _MOBILE_TYPE.format(os="i.os", model="i.model"), "source": "'intune'", "source_ref": "i.intune_id",
+        "entra_join": "(SELECT " + _JOIN.format(t="e.trust_type") + " FROM entra_devices e WHERE e.entra_device_id = i.azure_ad_device_id LIMIT 1)",
+        "entra_last_sign_in": "(SELECT MAX(e.last_sign_in) FROM entra_devices e WHERE e.entra_device_id = i.azure_ad_device_id)",
+        "stale": "CASE WHEN i.last_sync IS NULL OR i.last_sync < STALE_CUTOFF_ THEN 'Yes' ELSE 'No' END"}),
+    "entra": ("entra_devices e", "e.device_id IS NULL AND NOT EXISTS (SELECT 1 FROM intune_devices i "
+              "WHERE i.azure_ad_device_id IS NOT NULL AND LOWER(i.azure_ad_device_id) = LOWER(e.entra_device_id))", {
+        "hostname": "COALESCE(e.name, e.entra_device_id)", "os": "e.os", "os_display_version": "e.os_version",
+        "manufacturer": "e.manufacturer", "model": "e.model", "last_seen": "e.last_sign_in", "first_seen": "e.registered",
+        "device_type": "CASE WHEN e.profile_type = 'Printer' THEN 'printer' ELSE "
+                       + _MOBILE_TYPE.format(os="e.os", model="e.model") + " END",
+        "source": "'entra'", "source_ref": "e.object_id", "entra_join": _JOIN.format(t="e.trust_type"),
+        "entra_last_sign_in": "e.last_sign_in",
+        "stale": "CASE WHEN e.last_sign_in IS NULL OR e.last_sign_in < STALE_CUTOFF_ THEN 'Yes' ELSE 'No' END"}),
+    "network": ("network_devices nd LEFT JOIN printers p ON p.device_id = nd.id", "1 = 1", {
+        "hostname": "COALESCE(p.name, nd.sysname, nd.ip)", "ip": "nd.ip", "ip_source": "'scan'",
+        "mac": "COALESCE(nd.mac, (SELECT a.mac FROM arp_entries a WHERE a.ip = nd.ip ORDER BY a.last_seen DESC LIMIT 1))",
+        "manufacturer": "nd.vendor", "model": "p.model", "serial": "p.serial", "last_seen": "nd.last_polled",
+        "asset_location": "nd.location",
+        "device_type": "CASE WHEN nd.kind = 'printer' THEN 'printer' ELSE 'network' END", "source": "'network'",
+        "source_ref": "nd.ip", "stale": "'No'"}),
+}
+
+
+def all_devices_sql(device_cols: list[str]) -> str:
+    computer = {"device_type": "CASE WHEN v.role = 'Server' THEN 'server' ELSE 'computer' END", "source": "'computer'",
+                "source_ref": "v.hostname",
+                "entra_join": "(SELECT " + _JOIN.format(t="e.trust_type") + " FROM entra_devices e JOIN devices d2 ON d2.id = e.device_id "
+                              "WHERE d2.hostname = v.hostname ORDER BY e.last_sign_in DESC LIMIT 1)",
+                "entra_last_sign_in": "(SELECT MAX(e.last_sign_in) FROM entra_devices e JOIN devices d2 ON d2.id = e.device_id "
+                                      "WHERE d2.hostname = v.hostname)",
+                "stale": "'No'"}
+    parts = ["SELECT " + ", ".join([f"v.{c}" for c in device_cols] + [f"{computer[c]} AS {c}" for c in ALL_DEVICE_EXTRA])
+             + " FROM v_devices v"]
+    for frm, where, cols in _ALL_SOURCES.values():
+        parts.append("SELECT " + ", ".join(f"{cols.get(c, 'NULL')} AS {c}" for c in device_cols + ALL_DEVICE_EXTRA)
+                     + f" FROM {frm} WHERE {where}")
+    return "\n    UNION ALL\n    ".join(parts)
+
+
 def create_views(db: Session) -> None:
     dialect = db.get_bind().dialect.name
+    db.execute(text("DROP VIEW IF EXISTS v_all_devices" + (" CASCADE" if dialect == "postgresql" else "")))
     for name in reversed(VIEW_ORDER):
         db.execute(text(f"DROP VIEW IF EXISTS {name}" + (" CASCADE" if dialect == "postgresql" else "")))
     for name in VIEW_ORDER:
         db.execute(text(f"CREATE VIEW {name} AS {dialect_sql(VIEWS[name], dialect)}"))
+    cols = list(db.execute(text("SELECT * FROM v_devices WHERE 1 = 0")).keys())
+    db.execute(text(f"CREATE VIEW v_all_devices AS {dialect_sql(all_devices_sql(cols), dialect)}"))
     db.commit()
     from . import portmap
     portmap.refresh(db)

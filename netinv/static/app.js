@@ -200,7 +200,7 @@ loaders.overview = async () => {
     ["Network devices", c.network_devices, "net"], ["Printers", c.printers, "printers", c.printers_attention]];
   $("#kpis").innerHTML = KPI.map(([l, v, k, att]) => `<div class="kpi" data-go="${k}" title="Show them"><div class="v">${v ?? 0}</div><div class="l">${l}${att ? ` <span class="pill bad" title="Printers with an error, needing service or low on toner">${att} need attention</span>` : ""}</div><div class="go">View list ›</div></div>`).join("");
   $("#kpis").querySelectorAll("[data-go]").forEach((el) => el.onclick = () => ({
-    pcs: () => showComputers([]),
+    pcs: () => showComputers([{ field: "source", op: "eq", value: "computer" }], "Computers"),
     inv: () => showComputers([{ field: "inventory_last_collected", op: "not_empty" }], "Inventoried computers"),
     noinv: () => showComputers([{ field: "inventory_last_collected", op: "empty" }], "Not inventoried yet"),
     port: () => showComputers([{ field: "switch_name", op: "not_empty" }], "Mapped to a switch port"),
@@ -246,7 +246,7 @@ async function openAlert(id) {
   table($("#altable"), a.rows, a.columns, { cell: LINKS });
   const hosts = [...new Set(a.rows.map((r) => r.hostname).filter(Boolean))];
   if (hosts.length) {
-    $("#altable").insertAdjacentHTML("beforebegin", `<p><button class="ghost" id="alhosts">Open these ${hosts.length} computer${hosts.length === 1 ? "" : "s"} in the Computers list</button>
+    $("#altable").insertAdjacentHTML("beforebegin", `<p><button class="ghost" id="alhosts">Open these ${hosts.length} computer${hosts.length === 1 ? "" : "s"} in the Devices list</button>
       <span class="muted small">to select them all and rescan, wake, update or export them</span></p>`);
     $("#alhosts").onclick = () => { $("#drawer").hidden = true; showComputers([{ field: "hostname", op: "in", value: hosts }], a.title); };
   }
@@ -262,9 +262,9 @@ document.querySelectorAll("[data-collect]").forEach((b) => b.onclick = async () 
 });
 
 // ------------------------------------------------------------ asset grid (server-side paging + per-column filters)
-// Columns the Computers list shows by default. Each user can add and remove columns (Columns… button);
+// Columns the Devices list shows by default. Each user can add and remove columns (Columns… button);
 // the choice is saved on the server per signed-in user, so it follows them to any PC.
-const DEFAULT_COLS = ["hostname", "uptime", "os", "os_display_version", "last_user", "model", "manufacturer", "ip", "mac",
+const DEFAULT_COLS = ["hostname", "device_type", "uptime", "os", "os_display_version", "last_user", "model", "manufacturer", "ip", "mac",
   "switch_name", "switch_port", "ou", "groups", "state", "min_disk_pct_free", "pending_updates", "first_seen", "last_seen",
   "inventory_last_collected", "agent_status"];
 const COL_LABELS = {
@@ -284,8 +284,13 @@ const COL_LABELS = {
   connection: "Connection", wifi_ssid: "Wi-Fi network", wifi_ap: "Access point", wifi_seen: "Wi-Fi last seen", wifi_signal: "Wi-Fi signal %", wifi_bssid: "BSSID",
   intune_compliance: "Intune compliance", intune_last_sync: "Intune last sync", intune_user: "Intune primary user",
   intune_ownership: "Intune ownership", intune_os_version: "Intune OS version", intune_encrypted: "Intune encrypted",
+  device_type: "Type", source: "Found by", entra_join: "Entra join", entra_last_sign_in: "Entra last sign-in", stale: "Stale",
 };
-const HIDDEN_COLS = new Set(["online_checked", "online_changed", "online_via", "agent_note"]);   // shown via the status dot / tooltips
+// Device types in the Devices list (same keys as the server's device_type column).
+const DEVICE_TYPES = { computer: "Computer", server: "Server", phone: "Phone", tablet: "Tablet", printer: "Printer", network: "Network device",
+  voip_phone: "IP phone", camera: "Camera", medical: "Medical device", av: "AV device", ups: "UPS", iot: "IoT device", vm: "Virtual machine", other: "Other" };
+const SOURCE_LABEL = { computer: "AD / scan", intune: "Intune", entra: "Entra ID", network: "Network scan" };
+const HIDDEN_COLS = new Set(["online_checked", "online_changed", "online_via", "agent_note", "source_ref"]);   // shown via the status dot / tooltips
 const BOOL_COLS = new Set(["ad_enabled", "pending_reboot", "av_enabled", "av_up_to_date", "online", "intune_encrypted"]);
 const colLabel = (c) => COL_LABELS[c] || c.replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase());
 let GRID_COLS = DEFAULT_COLS.map((c) => [c, colLabel(c)]);
@@ -293,7 +298,7 @@ let gridColsLoaded = null;
 async function loadGridCols() {
   try {
     const p = await api("/api/prefs/computers");
-    if (Array.isArray(p.columns) && p.columns.length) setGridCols(p.columns);
+    if (Array.isArray(p.columns) && p.columns.length) setGridCols(!p.v && !p.columns.includes("device_type") ? [p.columns[0], "device_type", ...p.columns.slice(1)] : p.columns);
   } catch {}
 }
 function setGridCols(cols) {
@@ -304,12 +309,13 @@ function setGridCols(cols) {
   if (!keep.has(grid.sort)) { grid.sort = "hostname"; grid.desc = false; }
   $("#gridhead").innerHTML = "";
 }
-const grid = { page: 0, size: 100, sort: "hostname", desc: false, filters: {}, preset: [], domain: "", selected: new Set(), total: 0, rows: [] };
+const grid = { page: 0, size: 100, sort: "hostname", desc: false, filters: {}, preset: [], domain: "", type: "", stale: false, selected: new Set(), total: 0, rows: [] };
 // Drill-down from the dashboard: open the Computers list narrowed to what was clicked. Each preset is a filter
 // ({field, op, value}) with a label shown as a removable chip.
 function showComputers(preset = [], title = "") {
-  grid.preset = preset.map((p) => ({ ...p, title })); grid.filters = {}; grid.domain = ""; grid.page = 0;
+  grid.preset = preset.map((p) => ({ ...p, title })); grid.filters = {}; grid.domain = ""; grid.type = ""; grid.page = 0;
   if ($("#domainsel")) $("#domainsel").value = "";
+  if ($("#typesel")) $("#typesel").value = "";
   document.querySelectorAll("#gridhead [data-f]").forEach((i) => (i.value = ""));
   showTab("computers");
 }
@@ -317,13 +323,17 @@ function renderPresets() {
   const el = $("#presets");
   const titles = [...new Set(grid.preset.map((p) => p.title || p.label))];
   el.hidden = !grid.preset.length;
-  el.innerHTML = grid.preset.length ? `<span class="muted">Showing</span><span class="chip">${esc(titles.join(", "))} <a title="Show all computers" id="clearpreset">×</a></span>` : "";
+  el.innerHTML = grid.preset.length ? `<span class="muted">Showing</span><span class="chip">${esc(titles.join(", "))} <a title="Show all devices" id="clearpreset">×</a></span>` : "";
   if (grid.preset.length) $("#clearpreset").onclick = () => { grid.preset = []; grid.page = 0; loaders.computers(); };
 }
 const gridSpec = (extra = {}) => ({
-  dataset: "v_devices", fields: [...new Set([...GRID_COLS.map((c) => c[0]), "uptime", "last_boot", "last_user_name", "online", "online_checked", "online_changed", "online_via", "agent_status", "agent_last_seen", "agent_version", "agent_note"])],
+  dataset: "v_all_devices", fields: [...new Set([...GRID_COLS.map((c) => c[0]), "device_type", "source", "source_ref", "uptime", "last_boot", "last_user_name", "online", "online_checked", "online_changed", "online_via", "agent_status", "agent_last_seen", "agent_version", "agent_note"])],
   filters: [...Object.entries(grid.filters).filter(([, v]) => v.trim()).map(([field, value]) => ({ field, op: "contains", value: value.trim() })),
     ...(grid.domain ? [{ field: "domain", op: "eq", value: grid.domain }] : []),
+    ...(grid.type ? [{ field: "device_type", op: "eq", value: grid.type }] : []),
+    ...(grid.stale ? [] : [{ field: "stale", op: "eq", value: "No" }]),
+    // drill-downs from the dashboard and reports count computers: keep the list to the same rows
+    ...(grid.preset.length && !grid.preset.some((p) => p.field === "source") ? [{ field: "source", op: "eq", value: "computer" }] : []),
     ...grid.preset.map(({ field, op, value }) => ({ field, op, value }))],
   sort: grid.sort, desc: grid.desc, ...extra,
 });
@@ -331,7 +341,7 @@ let gridTimer;
 loaders.computers = async () => {
   if (!gridColsLoaded) gridColsLoaded = loadGridCols();
   await gridColsLoaded;
-  loadDomains();
+  loadDomains(); loadTypes();
   if (!$("#gridhead").innerHTML) buildGridHead();
   renderPresets();
   const r = await post("/api/query", gridSpec({ limit: grid.size, offset: grid.page * grid.size, count: true }));
@@ -340,21 +350,29 @@ loaders.computers = async () => {
   $("#pageinfo").textContent = `${from}–${to} of ${r.total}`;
   $("#prev").disabled = grid.page === 0; $("#next").disabled = to >= r.total;
   $("#selinfo").textContent = grid.selected.size ? `${grid.selected.size} selected` : "";
-  $("#gridbody").innerHTML = r.rows.map((row) => `<tr class="${grid.selected.has(row.hostname) ? "sel" : ""}">
-    <td class="chk"><input type="checkbox" data-sel="${esc(row.hostname)}" ${grid.selected.has(row.hostname) ? "checked" : ""}></td>
+  $("#gridbody").innerHTML = r.rows.map((row) => `<tr class="${grid.selected.has(row.hostname) && row.source === "computer" ? "sel" : ""}">
+    <td class="chk">${row.source === "computer" ? `<input type="checkbox" data-sel="${esc(row.hostname)}" ${grid.selected.has(row.hostname) ? "checked" : ""}>` : ""}</td>
     ${GRID_COLS.map(([c]) => `<td class="${typeof row[c] === "number" ? "num" : ""}">${gridCell(c, row[c], row)}</td>`).join("")}</tr>`).join("")
-    || `<tr><td colspan="${GRID_COLS.length + 1}" class="muted">No computers match these filters.</td></tr>`;
+    || `<tr><td colspan="${GRID_COLS.length + 1}" class="muted">No devices match these filters.</td></tr>`;
   $("#gridbody").querySelectorAll("[data-sel]").forEach((cb) => cb.onchange = () => {
     cb.checked ? grid.selected.add(cb.dataset.sel) : grid.selected.delete(cb.dataset.sel);
     cb.closest("tr").classList.toggle("sel", cb.checked);
     $("#selinfo").textContent = grid.selected.size ? `${grid.selected.size} selected` : "";
   });
   $("#gridbody").querySelectorAll("[data-host]").forEach((a) => a.onclick = () => openDevice(a.dataset.host));
+  $("#gridbody").querySelectorAll("[data-src]").forEach((a) => a.onclick = () => openOtherDevice(a.dataset.src, a.dataset.ref));
   $("#gridbody").querySelectorAll("[data-user]").forEach((a) => a.onclick = () => openUser(a.dataset.user));
-  $("#selall").checked = r.rows.length > 0 && r.rows.every((x) => grid.selected.has(x.hostname));
+  const pcs = r.rows.filter((x) => x.source === "computer");
+  $("#selall").checked = pcs.length > 0 && pcs.every((x) => grid.selected.has(x.hostname));
 };
 function gridCell(c, v, row) {
+  if (c === "hostname" && row.source && row.source !== "computer")
+    return `<span class="dot" title="${esc(SOURCE_LABEL[row.source] || row.source)}: no live status"></span> <a class="link" data-src="${esc(row.source)}" data-ref="${esc(row.source_ref)}">${esc(v)}</a>`;
   if (c === "hostname") return `${statusDot(row)} ${hostLink(v)}`;
+  if (c === "device_type") return esc(DEVICE_TYPES[v] || v);
+  if (c === "source") return esc(SOURCE_LABEL[v] || v);
+  if (c === "stale") return v === "Yes" ? `<span class="pill warn" title="No sign-in or sync for ${90} days">stale</span>` : "";
+  if (c === "intune_compliance") return v ? intunePill(v) : "";
   if (c === "last_user") return userNameLink(v, row.last_user_name);
   if (c === "uptime") return uptimeCell(row);
   if (c === "min_disk_pct_free") return diskPill(v);
@@ -417,14 +435,14 @@ function buildGridHead() {
     grid.filters[inp.dataset.f] = inp.value; grid.page = 0;
     clearTimeout(gridTimer); gridTimer = setTimeout(loaders.computers, 300);
   });
-  $("#selall").onchange = (e) => { grid.rows.forEach((r) => e.target.checked ? grid.selected.add(r.hostname) : grid.selected.delete(r.hostname)); loaders.computers(); };
+  $("#selall").onchange = (e) => { grid.rows.filter((r) => r.source === "computer").forEach((r) => e.target.checked ? grid.selected.add(r.hostname) : grid.selected.delete(r.hostname)); loaders.computers(); };
   markSort();
 }
 function markSort() { $("#gridhead").querySelectorAll("th[data-k]").forEach((th) => th.querySelector(".arrow").textContent = th.dataset.k === grid.sort ? (grid.desc ? " ▼" : " ▲") : ""); }
 $("#prev").onclick = () => { grid.page--; loaders.computers(); };
 $("#next").onclick = () => { grid.page++; loaders.computers(); };
 $("#pagesize").onchange = (e) => { grid.size = +e.target.value; grid.page = 0; loaders.computers(); };
-$("#clearfilters").onclick = () => { grid.filters = {}; grid.preset = []; grid.domain = ""; $("#domainsel").value = ""; $("#gridhead").querySelectorAll("[data-f]").forEach((i) => (i.value = "")); grid.page = 0; loaders.computers(); };
+$("#clearfilters").onclick = () => { grid.filters = {}; grid.preset = []; grid.domain = ""; grid.type = ""; $("#domainsel").value = ""; $("#typesel").value = ""; $("#gridhead").querySelectorAll("[data-f]").forEach((i) => (i.value = "")); grid.page = 0; loaders.computers(); };
 $("#clearsel").onclick = () => { grid.selected.clear(); loaders.computers(); };
 
 // Domain filter: the AD/DNS domains the computers are in (refreshed each time the list loads).
@@ -438,14 +456,64 @@ async function loadDomains() {
 }
 $("#domainsel").onchange = (e) => { grid.domain = e.target.value; grid.page = 0; loaders.computers(); };
 
+// Type filter: computers, servers, phones, tablets, printers, network gear... with how many of each.
+async function loadTypes() {
+  let ts; try { ts = await api(`/api/device-types?stale=${grid.stale ? 1 : 0}`); } catch { return; }
+  const order = Object.keys(DEVICE_TYPES);
+  ts.sort((a, b) => (order.indexOf(a.type) + 1 || 99) - (order.indexOf(b.type) + 1 || 99));
+  if (grid.type && !ts.some((t) => t.type === grid.type)) ts.push({ type: grid.type, count: 0 });
+  const sel = $("#typesel");
+  sel.innerHTML = `<option value="">All types</option>` + ts.map((t) => `<option value="${esc(t.type)}">${esc(DEVICE_TYPES[t.type] || t.type)} (${t.count})</option>`).join("");
+  sel.value = grid.type;
+}
+$("#typesel").onchange = (e) => { grid.type = e.target.value; grid.page = 0; loaders.computers(); };
+$("#stalechk").onchange = (e) => { grid.stale = e.target.checked; grid.page = 0; loaders.computers(); };
+
+// A device that isn't one of the computers: its Intune, Entra ID or network record.
+async function openOtherDevice(src, ref) {
+  try {
+    if (src === "intune") {
+      const i = await api(`/api/intune/device/${encodeURIComponent(ref)}`);
+      drawer(`<h2>${esc(i.name || i.serial || "Intune device")} <span class="pill mute">Intune</span> ${intunePill(i.compliance)}</h2>
+        <p class="muted small">From Microsoft Intune. No computer here has the same serial number, name or MAC address.</p><div id="odbody"></div>
+        ${i.entra.length ? `<h3>Entra ID</h3><div id="odentra"></div>` : ""}`);
+      intuneTab($("#odbody"), i);
+      if (i.entra.length) table($("#odentra"), i.entra, ["name", "join", "os", "os_version", "managed", "compliant", "enabled", "last_sign_in"],
+        { labels: { join: "join type", last_sign_in: "last sign-in" }, cell: { last_sign_in: (v) => esc(fmtDate(utcLocal(v))), managed: yn, compliant: yn, enabled: yn } });
+    } else if (src === "entra") {
+      const e = await api(`/api/entra/device/${encodeURIComponent(ref)}`);
+      drawer(`<h2>${esc(e.name || "Entra ID device")} <span class="pill mute">Entra ID</span></h2>
+        <p class="muted small">A device object in Microsoft Entra ID that isn't enrolled in Intune and matches no computer here.
+        Registered devices are usually personal phones and PCs that signed in to Microsoft 365; Entra Admin center counts these as unmanaged.</p>
+        <div class="summary"><div class="panel">
+          ${kvRow("Join type", esc(e.join))}${kvRow("OS", `${esc(e.os || "")} ${esc(e.os_version || "")}`)}
+          ${kvRow("Manufacturer", esc(e.manufacturer))}${kvRow("Model", esc(e.model))}
+          ${kvRow("Managed (MDM)", yn(e.managed))}${kvRow("Compliant", yn(e.compliant))}${kvRow("Enabled", yn(e.enabled))}
+          ${kvRow("Last sign-in", e.last_sign_in ? `${fmtDate(utcLocal(e.last_sign_in))} <span class="muted">${agoUtc(e.last_sign_in)}</span>` : "never")}
+          ${kvRow("Registered", fmtDate(utcLocal(e.registered)))}${kvRow("Profile", esc(e.profile_type))}
+          ${kvRow("Entra device ID", `<span class="small">${esc(e.entra_device_id)}</span>`)}${kvRow("Object ID", `<span class="small">${esc(e.object_id)}</span>`)}
+        </div></div>`);
+    } else if (src === "network") {
+      const pr = await post("/api/query", { dataset: "v_printers", filters: [{ field: "ip", op: "eq", value: ref }], limit: 1 });
+      if (pr.rows.length) return openPrinter(pr.rows[0]);
+      // open the Network tab on this device's switch ports (the tab keeps the switch picked when it reloads)
+      const sel = $("#spswitch");
+      if (![...sel.options].some((o) => o.value === ref)) sel.add(new Option(ref, ref));
+      sel.value = ref;
+      showTab("network");
+    }
+  } catch (er) { toast(errText(er), true); }
+}
+const yn = (v) => (v == null ? "" : v ? "Yes" : "No");
+
 // Column picker: add, remove and reorder the Computers list's columns, saved for the signed-in user.
 $("#colpick").onclick = async () => {
   let all;
-  try { all = (await api("/api/datasets")).find((d) => d.name === "v_devices").columns; } catch (e) { return toast(errText(e), true); }
+  try { all = (await api("/api/datasets")).find((d) => d.name === "v_all_devices").columns; } catch (e) { return toast(errText(e), true); }
   all = all.filter((c) => !HIDDEN_COLS.has(c) && c !== "id" && c !== "device_id");
   let chosen = GRID_COLS.map((c) => c[0]).filter((c) => c !== "hostname");
   const m = Object.assign(document.createElement("div"), { className: "modal" });
-  m.innerHTML = `<form class="box wide colpicker"><h3>Columns in the Computers list</h3>
+  m.innerHTML = `<form class="box wide colpicker"><h3>Columns in the Devices list</h3>
     <p class="muted small">Name is always shown first. Saved for your sign-in, on any PC.</p>
     <ol id="cpchosen"></ol>
     <label>Add a column <select id="cpadd"></select></label>
@@ -468,7 +536,7 @@ $("#colpick").onclick = async () => {
   m.querySelector("form").onsubmit = async (e) => {
     e.preventDefault();
     const same = chosen.join() === DEFAULT_COLS.slice(1).join();
-    try { await api("/api/prefs/computers", { method: "PUT", body: JSON.stringify(same ? {} : { columns: ["hostname", ...chosen] }) }); }
+    try { await api("/api/prefs/computers", { method: "PUT", body: JSON.stringify(same ? {} : { columns: ["hostname", ...chosen], v: 2 }) }); }
     catch (err) { return toast(errText(err), true); }
     m.remove(); setGridCols(["hostname", ...chosen]); grid.page = 0; loaders.computers(); toast("Columns saved");
   };
@@ -868,7 +936,7 @@ async function runScriptDialog({ scriptId = null, hosts = [], group = null } = {
     <pre id="sc-preview" class="code small" hidden></pre>
     <div id="sc-runas">${runAsField(ra)}</div><p id="sc-fixed" class="small" hidden></p>
     ${one ? "" : `<label>On <select name="on">
-        <option value="sel" ${hosts.length ? "selected" : ""}>the ${hosts.length} computer${hosts.length === 1 ? "" : "s"} selected in Computers</option>
+        <option value="sel" ${hosts.length ? "selected" : ""}>the ${hosts.length} computer${hosts.length === 1 ? "" : "s"} selected in Devices</option>
         <option value="group" ${hosts.length ? "" : "selected"}>every computer in a group</option><option value="list">these computers</option></select></label>
       <label id="sc-group">Group <select name="group">${(d.groups || []).map((g) => `<option ${g === group ? "selected" : ""}>${esc(g)}</option>`).join("") || "<option value=''>(no groups yet)</option>"}</select></label>
       <label id="sc-list">Computer names (one per line, or separated by commas) <textarea name="list" rows="4">${esc(hosts.join("\n"))}</textarea></label>`}
@@ -2589,7 +2657,7 @@ async function runLibrary(id) {
       // Summary report: each row (an OS, a model, an app...) opens the Computers list narrowed to the PCs it counts.
       const n = meta.drill.count;
       table($("#libresult"), r.rows, r.columns, { cell: { ...LINKS, [n]: (v) => `<a class="link">${esc(v)} ›</a>` },
-        rowTitle: "Show these computers in the Computers list", rowClick: (row) => drillLibrary(id, row) });
+        rowTitle: "Show these computers in the Devices list", rowClick: (row) => drillLibrary(id, row) });
       libBar.insertAdjacentHTML("beforeend", `<span class="muted small">Click a row to list those computers.</span>`);
     } else {
       table($("#libresult"), r.rows, r.columns, { cell: LINKS });
@@ -2612,7 +2680,7 @@ function listButton(bar, rows, sp, title) {
   const hosts = [...new Set(rows.map((r) => r.hostname).filter(Boolean))];
   const direct = sp?.dataset === "v_devices";
   if (!bar || (!direct && !hosts.length)) return;
-  bar.insertAdjacentHTML("beforeend", `<button class="ghost" data-tolist>Show ${direct ? "" : hosts.length + " "}in Computers list</button>`);
+  bar.insertAdjacentHTML("beforeend", `<button class="ghost" data-tolist>Show ${direct ? "" : hosts.length + " "}in Devices list</button>`);
   bar.querySelector("[data-tolist]").onclick = () => showComputers(direct
     ? (sp.filters || []).filter((f) => f.field && (f.value !== "" || ["empty", "not_empty"].includes(f.op)))
     : [{ field: "hostname", op: "in", value: hosts }], title);
@@ -2958,7 +3026,7 @@ async function loadAgents(newToken = null) {
   const cmd = (tok) => `msiexec /i NetInventory-Agent.msi /qn SERVER=${d.server} TOKEN=${tok}${d.pin ? ` PIN=${d.pin}` : ""}`;
   $("#agentinfo").innerHTML = `
     ${!d.https ? `<p class="pill bad longtext">This server isn't on HTTPS. Agents only talk HTTPS: set up the certificate below first.</p>` : ""}
-    <div class="kvr"><span>Push</span><div>Select PCs in Computers and click <b>Push agent</b>: installs it over WinRM, no download needed.</div></div>
+    <div class="kvr"><span>Push</span><div>Select PCs in Devices and click <b>Push agent</b>: installs it over WinRM, no download needed.</div></div>
     <div class="kvr"><span>Download</span><div><a class="link" href="${esc(d.msi_url)}" download="NetInventory-Agent.msi">NetInventory-Agent.msi</a> <span class="muted small">(for GPO software installation, Intune or a script${d.msi_local ? `; served by this server, and also on it in <code>${esc(d.msi_folder)}</code>` : ""})</span></div></div>
     <div class="kvr"><span>Server</span><div><code>${esc(d.server)}</code></div></div>
     <div class="kvr"><span>Certificate pin</span><div>${d.pin ? `<code class="small">${esc(d.pin)}</code> <span class="muted small">SHA-256 of this server's certificate. Agents refuse any other server. After changing the certificate, update the pin (GPO) and reinstall or re-enroll.</span>` : `<span class="muted">none (no certificate)</span>`}</div></div>
@@ -3193,7 +3261,7 @@ loaders.groups = async () => {
       scan_jobs: (v, r) => esc([...(v || []), ...(r.signin ? ["sign-in"] : [])].join(", ")),
       act: (n, r) => (r.of === "users"
         ? `<a class="link" data-gushow="${esc(n)}">Show in Users</a> · <a class="link" data-guact="${esc(n)}">Account actions</a> · <a class="link" data-gscript="${esc(n)}" title="On the computers these users signed in to in the last ${grpData.user_pc_days} days">Run script on their PCs</a> · <a class="link" data-gconf="${esc(n)}" title="On the computers these users signed in to in the last ${grpData.user_pc_days} days">Configure their PCs</a>`
-        : `<a class="link" data-gshow="${esc(n)}">Show in Computers</a> · <a class="link" data-gscript="${esc(n)}">Run script</a> · <a class="link" data-gpush="${esc(n)}">Push agent</a> · <a class="link" data-gconf="${esc(n)}">Configure</a>`)
+        : `<a class="link" data-gshow="${esc(n)}">Show in Devices</a> · <a class="link" data-gscript="${esc(n)}">Run script</a> · <a class="link" data-gpush="${esc(n)}">Push agent</a> · <a class="link" data-gconf="${esc(n)}">Configure</a>`)
         + ` · <a class="link" data-gedit="${esc(n)}">Edit</a> · <a class="link" data-gdel="${esc(n)}">Delete</a>`,
     } });
   const el = $("#grptable"), byName = (n) => grpData.groups.find((g) => g.name === n);
@@ -3496,18 +3564,19 @@ async function loadIntune() {
   try { c = await api("/api/intune/settings"); } catch { return; }
   const f = $("#intuneform");
   f.enabled.checked = c.enabled; f.tenant.value = c.tenant || ""; f.client_id.value = c.client_id || ""; f.secret.value = "";
-  f.every_hours.value = c.every_hours || 4; f.apps.checked = c.apps; f.fill.checked = c.fill; f.create.checked = c.create;
+  f.every_hours.value = c.every_hours || 4; f.apps.checked = c.apps; f.fill.checked = c.fill; f.create.checked = c.create; f.entra.checked = c.entra;
   $("#intuneclear").hidden = !c.secret_set;
   $("#intuneimport").disabled = c.running;
   $("#intunestate").innerHTML = kvRow("Status", c.running ? `<span class="pill warn">importing now</span>`
       : !c.configured ? `<span class="pill mute">not set up</span>` : c.enabled ? `<span class="pill good">on</span> every ${c.every_hours} h` : `<span class="pill mute">off</span> (Import now still works)`)
     + kvRow("Devices", c.devices ? `${c.devices} from Intune: ${c.linked} linked to computers, ${c.unlinked} not matched` : "")
+    + kvRow("Entra ID", c.entra_devices ? `${c.entra_devices} devices: ${c.entra_linked} linked to computers` : c.entra ? `none read yet (needs ${esc(c.entra_permission)})` : "off")
     + (c.last_run ? kvRow("Last import", `${fmtDate(utcLocal(c.last_run))} <span class="muted">${agoUtc(c.last_run)}</span><br><span class="${c.last_ok ? "" : "bad"}">${esc(c.last_result || "")}</span>`) : "");
   clearTimeout(intuneTimer);
   if (c.running) intuneTimer = setTimeout(loadIntune, 5000);
 }
 const intuneBody = (f) => ({ enabled: f.enabled.checked, tenant: f.tenant.value, client_id: f.client_id.value, secret: f.secret.value || null,
-  every_hours: +f.every_hours.value || 4, apps: f.apps.checked, fill: f.fill.checked, create: f.create.checked });
+  every_hours: +f.every_hours.value || 4, apps: f.apps.checked, fill: f.fill.checked, create: f.create.checked, entra: f.entra.checked });
 $("#intuneform").onsubmit = async (e) => {
   e.preventDefault();
   try { await api("/api/intune/settings", { method: "PUT", body: JSON.stringify(intuneBody(e.target)) }); toast("Intune settings saved. Use Test connection to check them."); loadIntune(); }
@@ -3520,20 +3589,8 @@ $("#intuneimport").onclick = async () => {
   try { const r = await post("/api/intune/import", {}); toast(r.started ? "Intune import started. The result shows here when it's done." : "An Intune import is already running."); loadIntune(); }
   catch (er) { toast(errText(er), true); }
 };
-$("#intuneunlinked").onclick = async () => {
-  let rows;
-  try { rows = await api("/api/intune/devices?linked=0"); } catch (er) { return toast(errText(er), true); }
-  const m = Object.assign(document.createElement("div"), { className: "modal" });
-  m.innerHTML = `<div class="box xwide"><h3>Intune devices that match no computer <span class="muted small">${rows.length}</span></h3>
-    <p class="muted small">No computer here has the same serial number, name or MAC address. Phones, tablets and Macs usually land here. Windows PCs here are missing from AD and the IP scans, or have a different name.</p>
-    <div class="toolbar"><input id="iuf" placeholder="Filter"></div><div id="iut" style="max-height:60vh;overflow:auto"></div>
-    <div class="row"><button type="button" class="ghost">Close</button></div></div>`;
-  document.body.appendChild(m);
-  m.querySelector(".ghost").onclick = () => m.remove();
-  table(m.querySelector("#iut"), rows, ["name", "os", "os_version", "compliance", "serial", "model", "user_upn", "owner_type", "last_sync"],
-    { filterEl: m.querySelector("#iuf"), sort: "name", labels: { user_upn: "primary user", owner_type: "ownership" },
-      cell: { compliance: (v) => intunePill(v), last_sync: (v) => esc(fmtDate(utcLocal(v))) } });
-};
+// Intune devices that match no computer are in the Devices list, filtered to what came from Intune.
+$("#intuneunlinked").onclick = () => showComputers([{ field: "source", op: "eq", value: "intune" }], "Intune devices that match no computer");
 $("#intuneclear").onclick = async () => {
   if (!(await confirmBox("Remove the saved Intune client secret? Imports stop until a new one is saved. Devices already imported stay."))) return;
   try { await api("/api/intune/settings", { method: "PUT", body: JSON.stringify({ ...intuneBody($("#intuneform")), secret: null, clear_secret: true }) }); loadIntune(); }
@@ -3760,7 +3817,7 @@ async function loadRc(newToken = null) {
   const cmd = (tok) => `msiexec /i NetInventory-Remote.msi /qn SERVER=${d.server} TOKEN=${tok}${d.pin ? ` PIN=${d.pin}` : ""}`;
   $("#rcinfo").innerHTML = `
     ${!d.pin ? `<p class="pill bad longtext">This server isn't on HTTPS. The remote control agent only talks HTTPS with a pinned certificate: set up the certificate first.</p>` : ""}
-    <div class="kvr"><span>Push</span><div>Select PCs in Computers and click <b>Push remote control</b>, or <b>Install or update remote control</b> on a PC's page.</div></div>
+    <div class="kvr"><span>Push</span><div>Select PCs in Devices and click <b>Push remote control</b>, or <b>Install or update remote control</b> on a PC's page.</div></div>
     <div class="kvr"><span>Download</span><div><a class="link" href="${esc(d.msi_url)}" download="NetInventory-Remote.msi">NetInventory-Remote.msi</a> <span class="muted small">(for GPO, Intune or a script)</span></div></div>
     <div class="kvr"><span>Enrollment token</span><div>${newToken ? `<code>${esc(newToken)}</code> <span class="pill warn">shown once: copy it now</span>`
       : d.token.set ? `set ${esc(fmtDate(d.token.created))}, ends in <code>…${esc(d.token.hint)}</code>` : `<span class="muted">none (pushes don't need one)</span>`}

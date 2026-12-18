@@ -234,6 +234,31 @@ class IntuneApp(Base):
     intune_device: Mapped[IntuneDevice] = relationship(back_populates="apps")
 
 
+class EntraDevice(Base):
+    """One Microsoft Entra ID (Azure AD) device object, read from Graph /devices (intune.py). These are the devices the
+    Entra admin center counts (joined, hybrid joined and registered, managed or not), far more than Intune enrols.
+    device_id links it to a computer: hybrid-joined PCs carry their AD computer name."""
+    __tablename__ = "entra_devices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    object_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)   # the directory object id
+    entra_device_id: Mapped[str | None] = mapped_column(String(64), index=True)    # deviceId (= Intune azureADDeviceId)
+    device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"), index=True)
+    match_method: Mapped[str | None] = mapped_column(String(16))      # intune | name
+    name: Mapped[str | None] = mapped_column(String(255))
+    os: Mapped[str | None] = mapped_column(String(64))
+    os_version: Mapped[str | None] = mapped_column(String(64))
+    trust_type: Mapped[str | None] = mapped_column(String(32))        # AzureAd (joined) | ServerAd (hybrid) | Workplace (registered)
+    managed: Mapped[bool | None] = mapped_column(Boolean)              # isManaged: Intune or another MDM manages it
+    compliant: Mapped[bool | None] = mapped_column(Boolean)
+    enabled: Mapped[bool | None] = mapped_column(Boolean)
+    manufacturer: Mapped[str | None] = mapped_column(String(128))
+    model: Mapped[str | None] = mapped_column(String(128))
+    profile_type: Mapped[str | None] = mapped_column(String(32))      # RegisteredDevice | SecureVM | Printer | Shared | IoT
+    last_sign_in: Mapped[datetime | None] = mapped_column(DateTime)   # approximateLastSignInDateTime
+    registered: Mapped[datetime | None] = mapped_column(DateTime)
+    seen: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 # --------------------------------------------------------------------------- AD / logons
 class DomainController(Base):
     __tablename__ = "domain_controllers"
