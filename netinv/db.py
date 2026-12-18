@@ -464,6 +464,33 @@ class PortMapRow(Base):
     dhcp_name: Mapped[str | None] = mapped_column(String(64))
 
 
+class MacDevice(Base):
+    """Every MAC seen on the network (switch ports, ARP tables, DHCP leases, Wi-Fi, network devices) with its maker
+    from the IEEE registry and its likely device type (devtype.py). Rebuilt by macdevices.refresh(); one row per MAC.
+    matched_computer = the MAC is one of our computers' (the Devices list shows those as computers already)."""
+    __tablename__ = "mac_devices"
+    __table_args__ = (Index("ix_macdev_type", "device_type"), Index("ix_macdev_ip", "ip"))
+    mac: Mapped[str] = mapped_column(String(17), primary_key=True)
+    ip: Mapped[str | None] = mapped_column(String(64))
+    hostname: Mapped[str | None] = mapped_column(String(255))
+    maker: Mapped[str | None] = mapped_column(String(128))
+    oui_org: Mapped[str | None] = mapped_column(String(255))
+    device_type: Mapped[str | None] = mapped_column(String(16))
+    type_pct: Mapped[int | None] = mapped_column(Integer)
+    why: Mapped[str | None] = mapped_column(Text)
+    random_mac: Mapped[bool | None] = mapped_column(Boolean)
+    switch_name: Mapped[str | None] = mapped_column(String(255))
+    switch_ip: Mapped[str | None] = mapped_column(String(64))
+    switch_port: Mapped[str | None] = mapped_column(String(64))
+    sources: Mapped[str | None] = mapped_column(String(128))      # where it was seen: switch, arp, dhcp, wifi, snmp
+    matched_computer: Mapped[bool | None] = mapped_column(Boolean)
+    computer: Mapped[str | None] = mapped_column(String(64))      # hostname of the computer it belongs to
+    first_seen: Mapped[datetime | None] = mapped_column(DateTime)
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime, index=True)
+    probed: Mapped[datetime | None] = mapped_column(DateTime)     # last automatic printer check of its IP
+    probe_result: Mapped[str | None] = mapped_column(String(255))
+
+
 class CollectorRun(Base):
     __tablename__ = "collector_runs"
     id: Mapped[int] = mapped_column(primary_key=True)

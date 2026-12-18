@@ -2645,6 +2645,82 @@ def printers_find(q: str, db=Depends(db_session)):
             "oui_org": printerid.oui_vendor(printerid.mac_hex(q)[:6] + "000000") if mac_q and len(printerid.mac_hex(q)) >= 6 else None}
 
 
+# ----------------------------------------------------------------- every MAC: maker + device type (macdevices.py)
+@app.get("/api/macdevices", dependencies=UI)
+def mac_devices_list(computers: bool = False, db=Depends(db_session)):
+    """Devices on the network that aren't one of our computers (switch ports, ARP, DHCP, Wi-Fi), each with its maker
+    from the IEEE registry and its likely type. computers=true includes the computers' MACs too."""
+    from . import devtype, macdevices, macvendor
+    if not macdevices.status()["last"]:
+        macdevices.refresh(db)
+    rows = macdevices.listing(db, include_computers=computers)
+    counts: dict[str, int] = {}
+    for r in rows:
+        counts[r["type"] or "unknown"] = counts.get(r["type"] or "unknown", 0) + 1
+    o = get_setting(db, "printers:auto_mac", "1") == "1"
+    return {"rows": rows, "counts": counts, "types": devtype.TYPES, "status": macdevices.status(),
+            "vendor_list": macvendor.status(), "auto_printers": o, "auto_vendor": get_setting(db, "macvendor:auto", "1") == "1"}
+
+
+@app.get("/api/macdevices/lookup", dependencies=UI)
+def mac_lookup(mac: str, hostname: str | None = None):
+    """Maker and likely type of any MAC (or its first 6+ hex digits), from the IEEE registry."""
+    from . import devtype, macvendor
+    h = macvendor.norm_hex(mac)
+    if len(h) < 6:
+        raise HTTPException(400, "Give a MAC address, or at least its first 6 hex digits (the maker's prefix).")
+    full = (h + "000000")[:12]
+    c = devtype.classify(full, hostname=hostname)
+    return {"mac": mac, "prefix": h[:6].upper(), "oui_org": c["oui_org"], "maker": c["maker"], "type": c["type"],
+            "type_label": c["label"], "pct": c["pct"], "why": c["why"], "random_mac": c["random_mac"]}
+
+
+@app.post("/api/macdevices/refresh")
+def mac_devices_refresh(actor=Depends(ui_auth), db=Depends(db_session)):
+    from . import macdevices
+    portmap.ensure_fresh(db)
+    n = macdevices.refresh(db)
+    return {"ok": True, "rows": n}
+
+
+@app.post("/api/macdevices/hunt")
+def mac_devices_hunt(actor=Depends(ui_auth), db=Depends(db_session)):
+    """Check the likely printers (by MAC maker / default hostname) for a printer now."""
+    from . import macdevices
+    macdevices.refresh(db)
+    try:
+        return macdevices.hunt(db, who=actor or "user")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+class MacSettingsIn(BaseModel):
+    auto_printers: bool = True
+    auto_vendor: bool = True
+
+
+@app.post("/api/macdevices/settings")
+def mac_devices_settings(body: MacSettingsIn, actor=Depends(admin_auth), db=Depends(db_session)):
+    set_setting(db, "printers:auto_mac", "1" if body.auto_printers else "0")
+    set_setting(db, "macvendor:auto", "1" if body.auto_vendor else "0")
+    db.add(AuditLog(actor=actor, action="macdevices.settings", target="MAC makers",
+                    result=f"auto printer check {'on' if body.auto_printers else 'off'}, IEEE list updates {'on' if body.auto_vendor else 'off'}"))
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/macvendor/update")
+def mac_vendor_update(actor=Depends(admin_auth), db=Depends(db_session)):
+    """Download the IEEE MAC registry (MA-L, MA-M, MA-S, IAB) now."""
+    from . import macdevices, macvendor
+    r = macvendor.update()
+    db.add(AuditLog(actor=actor, action="macvendor.update", target="IEEE registry", result=r["message"][:500]))
+    db.commit()
+    if r["ok"]:
+        macdevices.refresh(db)
+    return r
+
+
 class PrinterSettingsIn(BaseModel):
     min_pct: int = 50
     sources: list[str] = []

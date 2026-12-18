@@ -229,18 +229,15 @@ def printer_words(text: str | None) -> list[str]:
 
 @lru_cache(maxsize=4096)
 def oui_vendor(mac: str | None) -> str | None:
-    """The NIC maker registered with the IEEE for this MAC's OUI (netaddr's bundled copy of the registry), as the
+    """The NIC maker registered with the IEEE for this MAC's block (MA-S, MA-M or MA-L: see macvendor.py), as the
     IEEE spells it. None for a locally administered (random) MAC or an unknown OUI."""
     mac = norm_mac(mac)
     if not mac:
         return None
     if int(mac[:2], 16) & 0x02:
         return None                                     # locally administered: not a maker's address
-    try:
-        from netaddr import EUI
-        return str(EUI(mac).oui.registration().org).strip() or None
-    except Exception:
-        return None
+    from . import macvendor
+    return macvendor.lookup(mac)
 
 
 def oui_evidence(mac: str | None, ip: str | None = None) -> dict | None:

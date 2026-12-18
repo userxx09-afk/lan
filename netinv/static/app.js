@@ -2294,7 +2294,7 @@ async function loadPrinters() {
   $("#prcand").onclick = async () => {
     let c;
     try { c = await api("/api/printers/candidates"); } catch (x) { toast(errText(x), true); return; }
-    prShowFound("Possible printers", [], c.rows, "MACs registered to printer makers (Lexmark, Sharp, Kyocera, Brother, Ricoh, Xerox, Zebra…) on switch ports, in ARP tables or DHCP leases, and addresses a search saw printer signs at. Check them to look for a printer there.");
+    prShowFound("Possible printers", [], c.rows, "MACs registered to printer makers (Sharp, Lexmark, Kyocera, Brother, Ricoh, Xerox, Zebra…), HP MACs that are not one of the PCs, and printer default names (NPIxxxxxx, BRN…), on switch ports, in ARP tables or DHCP leases, plus addresses a search saw printer signs at. Likely printers are checked on their own every hour; Check looks now.");
   };
   $("#prsettings").onclick = prSettings;
 }
@@ -2426,11 +2426,98 @@ function openPrinter(r) {
   else $("#pralerts").innerHTML = `<p class="muted">None.</p>`;
   $("#prscanbox").onclick = (e) => { const b = e.target.closest("[data-ndscan]"); if (b) ndScanStart([b.dataset.ndscan]); };
 }
+// ------------------------------------------------------------ other devices: every MAC, its maker and likely type
+const mdView = { rows: [], only: "", types: {} };
+const MD_PILL = { printer: "warn", phone: "good", tablet: "good", voip_phone: "good", computer: "good", server: "good", vm: "mute",
+  network: "mute", camera: "mute", medical: "bad", av: "mute", ups: "mute", iot: "mute", other: "mute", unknown: "mute" };
+const mdType = (v, r) => `<span class="pill ${MD_PILL[v] || "mute"}" title="${esc(r.why || "")}">${esc(r.type_label || v || "")}</span>${r.pct ? ` <span class="small muted" title="How sure">${r.pct}%</span>` : ""}`;
+async function loadMacDevices() {
+  let d;
+  try { d = await api("/api/macdevices"); } catch (e) { $("#mdtable").innerHTML = `<p class="muted">${esc(errText(e))}</p>`; return; }
+  mdView.rows = d.rows;
+  mdView.types = d.types || {};
+  mdView.settings = d;
+  const vl = d.vendor_list || {};
+  $("#mdnote").textContent = `MAC makers: ${vl.source || ""}${vl.dated ? `, ${fmtDate(vl.dated).slice(0, 10)}` : ""}${vl.prefixes ? `, ${Number(vl.prefixes).toLocaleString()} prefixes` : ""}.`
+    + (d.auto_printers ? " Likely printers are checked every hour." : " Automatic printer checks are off.");
+  renderMacDevices();
+  $("#mdhunt").onclick = async () => {
+    let r;
+    try { r = await post("/api/macdevices/hunt", {}); } catch (x) { toast(errText(x), true); return; }
+    toast(r.started ? `Checking ${r.ips.length} likely printer${r.ips.length === 1 ? "" : "s"}: they show under Printers when found.` : r.output);
+    if (r.started) { r.ips.forEach((ip) => { ndScan.busy[ip] = r.key; }); ndScanPoll(r.key); }
+  };
+  $("#mdlookup").onsubmit = async (e) => {
+    e.preventDefault();
+    const q = $("#mdlookupq").value.trim();
+    if (!q) { $("#mdfound").innerHTML = ""; return; }
+    let r;
+    try { r = await api(`/api/macdevices/lookup?mac=${encodeURIComponent(q)}`); } catch (x) { toast(errText(x), true); return; }
+    $("#mdfound").innerHTML = `<div class="panel prfound"><div class="row"><h3>${esc(q)}</h3><button class="ghost small" id="mdfoundx">Close</button></div>
+      ${kvRow("Registered to (IEEE)", r.oui_org ? `<b>${esc(r.oui_org)}</b>` : r.random_mac ? "nobody: a randomised (locally administered) MAC" : "not in the IEEE registry")}
+      ${kvRow("Maker", esc(r.maker || ""))}${kvRow("Usually", r.type !== "unknown" ? `${mdType(r.type, r)}` : "")}
+      ${kvRow("Why", esc((r.why || []).join("; ")))}</div>`;
+    $("#mdfoundx").onclick = () => { $("#mdfound").innerHTML = ""; };
+  };
+  $("#mdsettings").onclick = mdSettings;
+}
+function renderMacDevices() {
+  const rows = mdView.rows;
+  const counts = {};
+  rows.forEach((r) => { counts[r.type || "unknown"] = (counts[r.type || "unknown"] || 0) + 1; });
+  const order = Object.keys(mdView.types).filter((t) => counts[t]);
+  $("#mdcallout").innerHTML = rows.length ? [["", "All", rows.length], ...order.map((t) => [t, mdView.types[t], counts[t]])].map(([k, l, n]) =>
+    `<div class="kpi ${mdView.only === k ? "on" : ""} ${k === "printer" ? "warn" : ""}" data-mdonly="${k}" title="${k ? `Show only: ${esc(l)}` : "Show every device"}"><div class="v">${n}</div><div class="l">${esc(l)}</div></div>`).join("") : "";
+  $("#mdcallout").querySelectorAll("[data-mdonly]").forEach((el) => el.onclick = () => { mdView.only = mdView.only === el.dataset.mdonly ? "" : el.dataset.mdonly; renderMacDevices(); });
+  const shown = rows.filter((r) => !mdView.only || (r.type || "unknown") === mdView.only);
+  shown.forEach((r) => { r.port = r.switch_port ? `${r.switch_name || ""} ${r.switch_port}` : ""; });
+  if (!rows.length) {
+    $("#mdtable").innerHTML = `<p class="muted">No MAC addresses yet. They come from switch MAC tables and router ARP tables (IP ranges scanned with SNMP), DHCP leases and the wireless controller.</p>`;
+    return;
+  }
+  table($("#mdtable"), shown, ["type", "maker", "hostname", "ip", "mac", "port", "sources", "probe_result", "last_seen"], {
+    filterEl: $("#mdfilter"), sort: "type",
+    labels: { hostname: "name", ip: "IP", mac: "MAC", port: "switch port", sources: "seen in", probe_result: "printer check", last_seen: "last seen" },
+    cell: { type: mdType,
+      maker: (v, r) => `${esc(v || "")}${r.oui_org && r.oui_org !== v ? `<br><span class="small muted">${esc(r.oui_org)}</span>` : ""}${r.random_mac ? `${v ? "<br>" : ""}<span class="small muted" title="Locally administered MAC: phones, tablets and laptops make one up per Wi-Fi network, so it has no maker">random MAC</span>` : ""}`,
+      ip: (v) => (v ? `<a class="link" href="http://${esc(v)}/" target="_blank" rel="noopener" title="Open its web page">${esc(v)}</a>` : ""),
+      mac: (v) => `<code class="small">${esc(v)}</code>`,
+      port: (v, r) => (r.switch_port ? portLink(r.switch_name, r.switch_ip, r.switch_port, v) : ""),
+      probe_result: (v, r) => (String(r.why || "").startsWith("on the Printers list") ? `<span class="small">on the Printers list</span>` : v ? `<span class="small" title="${esc(fmtDate(r.probed))}">${esc(v)}</span>` : r.type === "printer" ? `<button class="ghost small" data-prcheck="${esc(r.ip || "")}" ${r.ip ? "" : "disabled title=\"No IP known\""}>Check</button>` : "") } });
+  $("#mdtable").onclick = (e) => { const b = e.target.closest("[data-prcheck]"); if (b && b.dataset.prcheck) { e.stopPropagation(); prFindAt(b.dataset.prcheck); } };
+}
+async function mdSettings() {
+  const o = mdView.settings || {};
+  const vl = o.vendor_list || {};
+  const m = Object.assign(document.createElement("div"), { className: "modal" });
+  m.innerHTML = `<form class="box"><h3>MAC makers and device types</h3>
+    <p class="small muted">Makers come from the IEEE Registration Authority, which assigns every MAC prefix (MA-L, MA-M, MA-S and IAB blocks):
+      the only complete, authoritative source. Now using: ${esc(vl.source || "")}${vl.dated ? `, ${esc(fmtDate(vl.dated))}` : ""}${vl.prefixes ? `, ${Number(vl.prefixes).toLocaleString()} prefixes` : ""}.
+      ${vl.error ? `<br><span class="bad">Last download: ${esc(vl.error)}</span>` : ""}</p>
+    <label class="check"><input type="checkbox" name="vendor" ${o.auto_vendor !== false ? "checked" : ""}> Download the IEEE registry from standards-oui.ieee.org every ${vl.refresh_days || 30} days</label>
+    <label class="check"><input type="checkbox" name="auto" ${o.auto_printers !== false ? "checked" : ""}> Check likely printers for a printer every hour (printer makers' MACs, HP MACs that aren't one of the PCs, printer default names like NPIxxxxxx). Each address at most once a week.</label>
+    <div class="row"><button type="submit">Save</button><button type="button" class="ghost" id="mdupd">Update the IEEE registry now</button><button type="button" class="ghost" id="mdcancel">Cancel</button></div></form>`;
+  document.body.appendChild(m);
+  m.querySelector("#mdcancel").onclick = () => m.remove();
+  m.querySelector("#mdupd").onclick = async (e) => {
+    e.target.disabled = true;
+    try { const r = await post("/api/macvendor/update", {}); toast(r.message, !r.ok); if (r.ok) { m.remove(); loadMacDevices(); } } catch (x) { toast(errText(x), true); }
+    e.target.disabled = false;
+  };
+  m.querySelector("form").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await post("/api/macdevices/settings", { auto_printers: e.target.auto.checked, auto_vendor: e.target.vendor.checked });
+      toast("Saved"); m.remove(); loadMacDevices();
+    } catch (x) { toast(errText(x), true); }
+  };
+}
 loaders.network = async () => {
   const [all, sc] = await Promise.all([post("/api/query", { dataset: "v_network_devices" }), api("/api/network-devices/scan").catch(() => ({ busy: {} }))]);
   const nd = { ...all, rows: all.rows.filter((r) => r.kind !== "printer") };   // printers have their own section above
   ndScan.busy = { ...sc.busy };
   loadPrinters();
+  loadMacDevices();
   new Set(Object.values(ndScan.busy)).forEach(ndScanPoll);     // scans started earlier or by someone else
   $("#ndscanall").onclick = () => ndScanStart(null);
   $("#ndtable").onclick = (e) => { const b = e.target.closest("[data-ndscan]"); if (b) { e.stopPropagation(); ndScanStart([b.dataset.ndscan]); } };

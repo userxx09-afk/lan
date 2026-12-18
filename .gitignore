@@ -4,3 +4,4 @@ __pycache__/
 *.db
 netinv/_version.py
 secret.key
+netinv/data/ieee-oui/

@@ -269,6 +269,20 @@
       <span id="prnote" class="small muted"></span></div>
     <div id="prfound"></div>
     <div id="prtable"></div>
+    <h2 id="mdheading">Other devices on the network</h2>
+    <p class="muted">Every MAC address seen on a switch port, in a router's ARP table, in a DHCP lease or on Wi-Fi that isn't one of
+      the computers, with its maker from the IEEE MAC registry and what kind of device it most likely is (from the maker, the
+      name it asked DHCP for, and what the switch says is plugged in). Likely printers are checked for a printer on their own.</p>
+    <div id="mdcallout" class="kpis prcallout"></div>
+    <div class="toolbar"><input id="mdfilter" placeholder="Filter by maker, type, MAC, IP, name or port" style="flex:0 0 20em;width:20em">
+      <button id="mdhunt" class="ghost" title="Look for a printer now at every likely printer's IP (printer makers' MACs, HP MACs that aren't PCs, printer default names)">Check likely printers</button>
+      <form id="mdlookup" class="inline"><input id="mdlookupq" placeholder="MAC maker lookup: 00:1B:A9 or a full MAC" autocomplete="off" style="flex:0 0 20em;width:20em"
+        title="The company the IEEE registered this MAC prefix to, and what kind of device that usually is">
+        <button class="ghost">Look up maker</button></form>
+      <button id="mdsettings" class="ghost admin-only" title="Automatic printer checks and IEEE registry updates">MAC maker settings</button>
+      <span id="mdnote" class="small muted"></span></div>
+    <div id="mdfound"></div>
+    <div id="mdtable"></div>
     <h2>Network devices</h2>
     <div class="toolbar"><button id="ndscanall" title="Poll every network device below over SNMP now">Scan all</button>
       <span id="ndscannote"></span></div>
