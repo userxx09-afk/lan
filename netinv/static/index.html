@@ -12,7 +12,7 @@
     <a id="scanind" class="pill small scanind" hidden title="Open the Scanning view"><span class="spinner tiny"></span><span id="scanindtext">Scanning</span></a></div>
   <nav id="tabs">
     <button data-tab="overview" class="active">Dashboard</button>
-    <button data-tab="computers">Computers</button>
+    <button data-tab="computers">Devices</button>
     <button data-tab="network">Network</button>
     <button data-tab="groups">Groups</button>
     <button data-tab="users">Users</button>
@@ -77,6 +77,8 @@
     </div>
     <div class="gridbar">
       <div class="group">
+        <label class="muted">Type <select id="typesel"><option value="">All types</option></select></label>
+        <label class="muted check" title="Intune and Entra ID devices that haven't synced or signed in for 90 days"><input type="checkbox" id="stalechk"> Include stale</label>
         <label class="muted" id="domainwrap" hidden>Domain <select id="domainsel"><option value="">All domains</option></select></label>
         <button class="ghost" id="colpick" title="Add, remove or reorder the columns in this list">Columns…</button>
         <a class="link small" id="clearfilters">Remove filters</a>
@@ -179,7 +181,7 @@
         <div class="group"><input id="scf" placeholder="Filter scripts"></div>
         <div class="group"><button id="scnew">New script</button></div>
       </div>
-      <p class="muted small">Saved PowerShell or command prompt scripts. Run one on a PC from its page, on the computers you select in Computers, or on a group.
+      <p class="muted small">Saved PowerShell or command prompt scripts. Run one on a PC from its page, on the computers you select in Devices, or on a group.
         Each script has a Run mode (logged-on user, scanning credentials, System, or pick when deploying). Scripts go through the deployment queue: offline PCs get them when they come back, and each run's output and exit code (0 = success) are in Deployments and the PC's history.</p>
       <div id="sctable"></div>
     </div>
@@ -395,7 +397,8 @@
         <h3>Microsoft Intune</h3>
         <p class="muted">Imports Intune managed devices from Microsoft Graph: compliance, OS, serial number, model, primary user, enrolment, storage and the apps Intune detected,
           and links each one to the computer with the same serial number, name or MAC address. Read only: NetInventory never changes anything in Intune.
-          Use an Entra ID app registration with the <b>DeviceManagementManagedDevices.Read.All</b> application permission (admin consent granted) and a client secret.
+          Use an Entra ID app registration with the <b>DeviceManagementManagedDevices.Read.All</b> application permission (and <b>Device.Read.All</b> for Entra ID devices, admin consent granted) and a client secret.
+          Devices that match no computer show in the Devices list with their type (phone, tablet, computer...).
           The secret is encrypted on this server and never shown again.</p>
         <form id="intuneform" class="lifeform">
           <label class="check"><input type="checkbox" name="enabled"> Import from Intune on a schedule</label>
@@ -405,9 +408,11 @@
           <label>Import every <span class="row"><input name="every_hours" type="number" min="1" max="168" style="width:6em"> hours</span></label>
           <label class="check"><input type="checkbox" name="apps"> Also read the apps Intune detected on each device</label>
           <label class="check"><input type="checkbox" name="fill"> Fill in a computer's blank serial number, make, model and RAM from Intune (never overwrites scan data)</label>
-          <label class="check"><input type="checkbox" name="create"> Add company-owned Windows devices that match no computer to Computers</label>
+          <label class="check"><input type="checkbox" name="create"> Add company-owned Windows devices that match no computer to the computers (scanned and managed like the others)</label>
+          <label class="check"><input type="checkbox" name="entra"> Also import Entra ID devices (joined, hybrid joined and registered; needs the <b>Device.Read.All</b> application permission too).
+            These are the devices the Entra and Intune admin centers count as unmanaged and stale; Intune only lists the ones enrolled in it.</label>
           <div class="row"><button>Save</button><button type="button" class="ghost" id="intunetest">Test connection</button><button type="button" class="ghost" id="intuneimport">Import now</button>
-            <button type="button" class="ghost" id="intuneunlinked">Show unmatched</button><button type="button" class="ghost danger" id="intuneclear" hidden>Remove secret</button></div>
+            <button type="button" class="ghost" id="intuneunlinked">Show unmatched in Devices</button><button type="button" class="ghost danger" id="intuneclear" hidden>Remove secret</button></div>
         </form>
         <div id="intunestate" class="muted"></div>
       </div>

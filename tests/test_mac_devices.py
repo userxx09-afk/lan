@@ -89,14 +89,14 @@ assert devtype.maker_of("Hewlett Packard Enterprise")[0] == "HPE" and devtype.ma
 
 # ------------------------------------------------------------------ the table, likely printers, the API
 with SessionLocal() as db:
-    for ip in ("10.77.0.5", "10.77.0.6", "10.77.0.7", "10.77.0.8"):
+    for ip in ("10.77.0.5", "10.77.0.6", "10.77.1.7", "10.77.0.8"):
         db.query(ArpEntry).filter(ArpEntry.ip == ip).delete()
     db.query(IpSighting).filter(IpSighting.ip.like("10.77.0.%")).delete()
     db.query(MacDevice).filter(MacDevice.mac.like("%:77:00:0_")).delete()
     now = utcnow()
     db.add_all([ArpEntry(ip="10.77.0.5", mac="00:21:b7:77:00:05", source="test", last_seen=now),     # Lexmark
                 ArpEntry(ip="10.77.0.6", mac="64:4e:d7:77:00:06", source="test", last_seen=now),     # HP, not a PC
-                ArpEntry(ip="10.77.0.7", mac="00:04:f2:77:00:07", source="test", last_seen=now),     # Polycom
+                ArpEntry(ip="10.77.1.7", mac="00:04:f2:77:00:07", source="test", last_seen=now),     # Polycom
                 ArpEntry(ip="10.77.0.8", mac="64:4e:d7:77:00:08", source="test", last_seen=now),     # HP, named NPI...
                 IpSighting(ip="10.77.0.8", mac="64:4e:d7:77:00:08", hostname="NPI770008", source="dhcp:test", last_seen=now)])
     db.commit()
@@ -109,7 +109,7 @@ with SessionLocal() as db:
     assert got["64:4e:d7:77:00:08"].hostname == "NPI770008" and got["64:4e:d7:77:00:08"].type_pct >= 90
     assert "dhcp" in got["64:4e:d7:77:00:08"].sources
     picks = dict(macdevices.hunt_ips(db))
-    assert {"10.77.0.5", "10.77.0.6", "10.77.0.8"} <= set(picks) and "10.77.0.7" not in picks, picks
+    assert {"10.77.0.5", "10.77.0.6", "10.77.0.8"} <= set(picks) and "10.77.1.7" not in picks, picks
     order = [ip for ip, _ in macdevices.hunt_ips(db)]
     assert order.index("10.77.0.8") < order.index("10.77.0.6")                   # surest first
     cands = {c["mac"]: c for c in printers.candidates(db, limit=5000)}
@@ -167,4 +167,14 @@ with TestClient(m.app) as c:
     c.post("/api/macdevices/settings", json={"auto_printers": True, "auto_vendor": True})
     find = c.get("/api/printers/find?q=64:4e:d7:77:00:08").json()
     assert any(o["mac"] == "64:4e:d7:77:00:08" for o in find["others"]), find
+# the Devices list (v_all_devices) shows these as source "mac", without the computers' or printers' MACs
+from sqlalchemy import text
+with SessionLocal() as db:
+    rows = {r["mac"]: r for r in db.execute(text("SELECT mac, device_type, source, manufacturer, hostname FROM v_all_devices "
+                                                  "WHERE source = 'mac'")).mappings()}
+    assert rows["00:04:f2:77:00:07"]["device_type"] == "voip_phone" and rows["00:04:f2:77:00:07"]["manufacturer"] == "Polycom", rows
+    assert rows["64:4e:d7:77:00:08"]["hostname"] == "NPI770008"
+    comp_macs = {m for (m,) in db.execute(text("SELECT mac FROM mac_devices WHERE matched_computer = 1"))}
+    nd_macs = {m for (m,) in db.execute(text("SELECT mac FROM network_devices WHERE mac IS NOT NULL"))}
+    assert not (set(rows) & (comp_macs | nd_macs))
 print("mac devices OK")

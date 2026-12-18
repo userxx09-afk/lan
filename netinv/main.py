@@ -24,7 +24,7 @@ from .config import settings
 from .correlate import MAC_OWNER_HOST, MAC_OWNER_VIA, create_views
 from datetime import datetime, timedelta
 
-from .db import (AdUser, AuditLog, Credential, Deployment, Script, ScanExclusion, ScanJob, ScanTarget, SoftwareRule, get_setting, set_setting)
+from .db import (AdUser, AuditLog, EntraDevice, Credential, Deployment, Script, ScanExclusion, ScanJob, ScanTarget, SoftwareRule, get_setting, set_setting)
 from .db import (ChangeEvent, CollectorRun, Comment, CustomField, Device, DeviceGroup, GroupDef, SavedReport, SessionLocal, UserGroup,
                  init_db, norm_host, norm_mac, utcnow)
 from .ingest import EndpointPayload, LogonIn, add_logons, apply_endpoint, log_change
@@ -256,7 +256,7 @@ def put_prefs(view: str, body: dict, user=Depends(ui_auth), db=Depends(db_sessio
         raise HTTPException(404)
     cols = body.get("columns")
     if cols is not None:
-        known = set(reports.columns(db, "v_devices"))
+        known = set(reports.columns(db, "v_all_devices"))
         if not isinstance(cols, list) or not all(isinstance(c, str) and c in known for c in cols):
             raise HTTPException(400, "unknown column")
     data = json.dumps(body)
@@ -273,6 +273,37 @@ def list_domains(db=Depends(db_session)):
     rows = db.execute(text("SELECT domain, COUNT(*) FROM v_devices WHERE domain IS NOT NULL AND domain <> '' "
                            "GROUP BY domain ORDER BY domain")).all()
     return [{"domain": d, "computers": n} for d, n in rows]
+
+
+@app.get("/api/device-types", dependencies=UI)
+def device_types(stale: bool = False, db=Depends(db_session)):
+    """How many of each kind of device the Devices list has, for its Type filter."""
+    rows = db.execute(text("SELECT device_type, COUNT(*) FROM v_all_devices" + ("" if stale else " WHERE stale = 'No'")
+                           + " GROUP BY device_type")).all()
+    return [{"type": t, "count": n} for t, n in rows if t]
+
+
+@app.get("/api/intune/device/{intune_id}", dependencies=UI)
+def intune_device(intune_id: str, db=Depends(db_session)):
+    """One Intune device that matches no computer, for its page in the Devices list."""
+    from .db import IntuneDevice
+    row = db.scalar(select(IntuneDevice).where(IntuneDevice.intune_id == intune_id))
+    if row is None:
+        raise HTTPException(404, "No such Intune device (it may have been removed from Intune).")
+    out = intune.row_out(row)
+    out["apps"] = [{"name": a.name, "version": a.version, "publisher": a.publisher, "size_mb": a.size_mb}
+                   for a in sorted(row.apps, key=lambda a: (a.name.lower(), a.version or ""))]
+    out["entra"] = [intune.entra_out(e) for e in db.scalars(select(EntraDevice).where(
+        EntraDevice.entra_device_id == row.azure_ad_device_id))] if row.azure_ad_device_id else []
+    return out
+
+
+@app.get("/api/entra/device/{object_id}", dependencies=UI)
+def entra_device(object_id: str, db=Depends(db_session)):
+    row = db.scalar(select(EntraDevice).where(EntraDevice.object_id == object_id))
+    if row is None:
+        raise HTTPException(404, "No such Entra ID device (it may have been deleted from Entra ID).")
+    return intune.entra_out(row)
 
 
 # ----------------------------------------------------------------- sign-in settings (AD group, break-glass)
@@ -2088,6 +2119,7 @@ class IntuneSettingsIn(BaseModel):
     apps: bool = True
     fill: bool = True
     create: bool = False
+    entra: bool = True
 
 
 @app.get("/api/intune/settings")
@@ -2104,7 +2136,7 @@ def put_intune_settings(body: IntuneSettingsIn, actor=Depends(admin_auth), db=De
     c = intune.config(db)
     db.add(AuditLog(actor=actor, action="intune.settings", target="Microsoft Intune",
                     result=f"enabled={c['enabled']} tenant={c['tenant']} client={c['client_id']} every={c['every_hours']}h "
-                           f"apps={c['apps']} fill={c['fill']} create={c['create']} "
+                           f"apps={c['apps']} fill={c['fill']} create={c['create']} entra={c['entra']} "
                            f"secret={'changed' if body.secret else 'cleared' if body.clear_secret else 'kept'}"))
     db.commit()
     return c
