@@ -2727,6 +2727,17 @@ def mac_devices_hunt(actor=Depends(ui_auth), db=Depends(db_session)):
         raise HTTPException(400, str(exc))
 
 
+@app.get("/api/webconsole", dependencies=UI)
+def web_console(ip: str, fresh: bool = False, db=Depends(db_session)):
+    """The device's own web page (printer Remote UI / EWS, switch, UPS...): where it is, whether it can be shown
+    inside NetInventory, and what it says (model, status, supply levels). Only for addresses seen on the network."""
+    from . import webconsole
+    ip = ip.strip()
+    if not webconsole.allowed(db, ip):
+        raise HTTPException(404, "NetInventory hasn't seen that address on the network.")
+    return webconsole.inspect(ip, fresh=fresh)
+
+
 class MacSettingsIn(BaseModel):
     auto_printers: bool = True
     auto_vendor: bool = True

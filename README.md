@@ -536,6 +536,16 @@ read over SNMP with the saved SNMP credentials). It is polled every 15 minutes b
 now* are on the same panel. The password or key is stored encrypted and never shown again.
 
 
+### A device's web console on its details page (0.54)
+
+Printer, Other-device (MAC lookup) and network-device details show the device's own web page: NetInventory asks
+`http://IP/` and `https://IP/` (self-signed certificates are fine), follows redirects, meta refreshes and frames (Canon
+Remote UI, HP EWS, Sharp, Ricoh...), and shows what the page says: status ("Ready to print", "Toner low", "Paper jam..."),
+make and model, supply levels given as a %, serial number, and whether it asks for a password. The page itself is shown
+inside the details pane (*Wider* makes room) unless the device forbids framing (X-Frame-Options / CSP) or NetInventory is
+served over HTTPS and the device only over HTTP (browsers block that); then *Open in a new tab*. Only addresses NetInventory
+has seen on the network are asked. Network > Network devices has a *Web console* button per device.
+
 ### Device makers and types by MAC address (Network > Other devices, 0.52)
 
 Every MAC address NetInventory sees (switch MAC tables, router ARP tables, DHCP leases, the wireless controller, network
